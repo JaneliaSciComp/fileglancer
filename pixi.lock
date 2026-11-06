@@ -14055,6 +14055,7 @@ packages:
   - pytest-html==4.2.0 ; extra == 'test'
   - pytest==9.2.0 ; extra == 'test'
   - requests-mock==1.12.1 ; extra == 'test'
+  - zarrbridge>=0.1.0 ; extra == 'zarrbridge'
   requires_python: '>=3.12.0'
 - pypi: https://files.pythonhosted.org/packages/0b/d8/b36e8bbc49a59f38e6411bdf96e07c29462460d77e59527309d72469b1f8/multidict-7.2.1-cp314-cp314-macosx_10_15_x86_64.whl
   name: multidict
