@@ -95,11 +95,28 @@ const SNAPSHOT_NOT_FOUND =
 const warnChangesLost = () =>
   toast.error('Neuroglancer reloaded, so unsaved changes may have been lost');
 
+type NeuroglancerViewProps = {
+  readonly snapshot?: boolean;
+};
+
+/**
+ * One instance per page: the /view and /snapshot routes render at the same
+ * tree position, and iframeSrc, the edit baselines and the autosave refs
+ * belong to a single View or snapshot.
+ */
 export default function NeuroglancerView({
   snapshot = false
-}: {
-  readonly snapshot?: boolean;
-}) {
+}: NeuroglancerViewProps) {
+  const { readKey, snapshotKey } = useParams();
+  return (
+    <ViewerPage
+      key={snapshot ? `snapshot/${snapshotKey}` : `view/${readKey}`}
+      snapshot={snapshot}
+    />
+  );
+}
+
+function ViewerPage({ snapshot = false }: NeuroglancerViewProps) {
   const params = useParams();
   // A snapshot page is read-only for everyone: it never gets `ownedView`, so
   // autosave, the sidebar and the status controls stay off.

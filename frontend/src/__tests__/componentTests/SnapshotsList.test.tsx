@@ -55,7 +55,8 @@ function setup(snapshots = TWO, status: ViewAutosave['status'] = 'idle') {
     status,
     error: null,
     flush,
-    adoptVersion: vi.fn()
+    adoptVersion: vi.fn(),
+    refreshVersion: vi.fn()
   };
   render(
     <SnapshotsList

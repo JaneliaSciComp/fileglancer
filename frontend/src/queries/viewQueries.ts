@@ -410,27 +410,15 @@ export function useUpdateViewMutation(): UseMutationResult<
     onSuccess: (view, variables) => {
       // Show the saved rows now: the viewer's Sources tab maps layers to
       // datasets through them, and Save just cleared the pending edits.
-      queryClient.setQueryData<View[]>(viewQueryKeys.list(), old =>
-        old?.map(v => (v.short_key === view.short_key ? view : v))
-      );
-      queryClient.invalidateQueries({
-        queryKey: viewQueryKeys.list()
-      });
+      // Set, don't refetch the state: under autosave a refetch is wasted
+      // work, and unchanged data keeps the embedded viewer's iframe src stable.
+      setCachedView(queryClient, view);
       // Prefix-matches every sharing key's forDataLink query, so AppearsInViews
       // and the Data Link delete dialog's dependentViewsQuery pick up the new
-      // name too (name/ng_state changes both land here, unlike the state key).
-      queryClient.invalidateQueries({
-        queryKey: viewQueryKeys.forDataLinkAll()
-      });
-      queryClient.invalidateQueries({
-        queryKey: viewQueryKeys.forDatasetAll()
-      });
-      // Set, don't refetch: under autosave a refetch is wasted work, and
-      // unchanged data keeps the embedded viewer's iframe src stable.
-      queryClient.setQueryData(
-        viewQueryKeys.state(view.read_key),
-        view.ng_state
-      );
+      // name or datasets too.
+      // An autosave write (it carries state_version) runs every few seconds;
+      // refetching every View with its full state each time is too costly.
+      invalidateViewLists(queryClient, variables.state_version === undefined);
     }
   });
 }
@@ -481,7 +469,8 @@ export function useRemoveViewSourcesMutation(): UseMutationResult<
       );
       return view as View;
     },
-    onSuccess: () => {
+    onSuccess: view => {
+      setCachedView(queryClient, view);
       queryClient.invalidateQueries({
         queryKey: viewQueryKeys.all
       });
@@ -489,9 +478,20 @@ export function useRemoveViewSourcesMutation(): UseMutationResult<
   });
 }
 
-function invalidateViewLists(queryClient: QueryClient) {
+/**
+ * Puts a View the server just returned into the cached list and state, so
+ * the list never holds a state_version older than a response this tab has.
+ */
+function setCachedView(queryClient: QueryClient, view: View) {
+  queryClient.setQueryData<View[]>(viewQueryKeys.list(), old =>
+    old?.map(v => (v.short_key === view.short_key ? view : v))
+  );
+  queryClient.setQueryData(viewQueryKeys.state(view.read_key), view.ng_state);
+}
+
+function invalidateViewLists(queryClient: QueryClient, withList = true) {
   for (const queryKey of [
-    viewQueryKeys.list(),
+    ...(withList ? [viewQueryKeys.list()] : []),
     viewQueryKeys.forDataLinkAll(),
     viewQueryKeys.forDatasetAll()
   ]) {
@@ -567,6 +567,9 @@ export function useRestoreViewSnapshotMutation(): UseMutationResult<
         snapshotsUrl(short_key, key) + '/restore',
         'POST'
       )) as View,
-    onSuccess: () => invalidateViewLists(queryClient)
+    onSuccess: view => {
+      setCachedView(queryClient, view);
+      invalidateViewLists(queryClient);
+    }
   });
 }

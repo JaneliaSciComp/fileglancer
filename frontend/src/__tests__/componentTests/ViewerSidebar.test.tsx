@@ -113,7 +113,8 @@ function setup(status: 'ready' | 'unavailable' = 'ready', tab = 'sources') {
           status: 'idle',
           error: null,
           flush: vi.fn(),
-          adoptVersion: vi.fn()
+          adoptVersion: vi.fn(),
+          refreshVersion: vi.fn()
         }}
         editState={editState}
         onClose={vi.fn()}

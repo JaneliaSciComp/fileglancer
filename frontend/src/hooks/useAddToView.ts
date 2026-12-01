@@ -31,13 +31,16 @@ export function useAddToView(
     viewLayers,
     onEdited,
     onAddSources,
-    onAdded
+    onAdded,
+    onRelinked
   }: {
     /** The View's saved layer rows, to find its broken sources. */
     readonly viewLayers: ViewLayer[];
     readonly onEdited: () => void;
     readonly onAddSources: (sharingKeys: string[]) => void;
     readonly onAdded: (datasets: ResolvedCheckoutDataset[]) => void;
+    /** A new Data Link relinked this View server-side, bumping its state_version. */
+    readonly onRelinked: () => Promise<void>;
   }
 ): (
   items: CartItem[],
@@ -83,6 +86,25 @@ export function useAddToView(
         )
       ];
 
+      // Save sends this local state, so it must carry the server's relink:
+      // point the View's broken layers on an added dataset at its live
+      // Data Link, or the Save re-breaks them.
+      const repairs = broken.flatMap(row => {
+        const ds = resolved.find(
+          d =>
+            row.fsp_name !== null &&
+            row.path !== null &&
+            datasetKey(d.fsp_name, d.path) ===
+              datasetKey(row.fsp_name, row.path)
+        );
+        return ds && ds.sharing_key && ds.sharing_key !== row.sharing_key
+          ? [{ row, sharing_key: ds.sharing_key, url_prefix: ds.url_prefix }]
+          : [];
+      });
+      if (repairs.length > 0) {
+        // Before the edit below schedules a write: with the old version it 409s.
+        await onRelinked();
+      }
       if (!mounted.current) {
         throw new Error(
           'The viewer closed or reloaded while adding. Nothing was added.'
@@ -91,27 +113,14 @@ export function useAddToView(
       // Read the state after the slow probing, so camera moves made while
       // waiting are kept.
       let current = bridge.getState();
-      // Save sends this local state, so it must carry the server's relink:
-      // point the View's broken layers on an added dataset at its live
-      // Data Link, or the Save re-breaks them.
-      let relinked = false;
-      for (const row of broken) {
-        const ds = resolved.find(
-          d =>
-            row.fsp_name !== null &&
-            row.path !== null &&
-            datasetKey(d.fsp_name, d.path) ===
-              datasetKey(row.fsp_name, row.path)
+      for (const { row, sharing_key, url_prefix } of repairs) {
+        current = rewriteDataLinkSegment(
+          current,
+          dataLinkSegment(row.sharing_key, row.url_prefix),
+          dataLinkSegment(sharing_key, url_prefix)
         );
-        if (ds && ds.sharing_key && ds.sharing_key !== row.sharing_key) {
-          current = rewriteDataLinkSegment(
-            current,
-            dataLinkSegment(row.sharing_key, row.url_prefix),
-            dataLinkSegment(ds.sharing_key, ds.url_prefix)
-          );
-          relinked = true;
-        }
       }
+      const relinked = repairs.length > 0;
       onAdded(resolved);
       if (added.length > 0 || relinked) {
         bridge.setState(appendLayers(current, added, options?.shown));
@@ -143,7 +152,8 @@ export function useAddToView(
       viewLayers,
       onEdited,
       onAddSources,
-      onAdded
+      onAdded,
+      onRelinked
     ]
   );
 }

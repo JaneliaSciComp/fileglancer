@@ -720,7 +720,7 @@ def create_app(settings):
                 logger.warning(f"env_source_script error: {e}")
 
         # Initialize database (run migrations once at startup)
-        db.initialize_database(settings.db_url)
+        schema_upgraded = db.initialize_database(settings.db_url)
 
         # Mount static assets (CSS, JS, images) at /assets
         assets_dir = ui_dir / "assets"
@@ -769,12 +769,19 @@ def create_app(settings):
                     logger.warning(f"Scratch View purge failed: {e}")
                 await asyncio.sleep(24 * 60 * 60)
 
-        purge_task = asyncio.create_task(_purge_scratch_views_loop())
+        # After a failed upgrade, Views may lack the snapshot rows that keep
+        # them from being purged as scratch.
+        purge_task = None
+        if schema_upgraded:
+            purge_task = asyncio.create_task(_purge_scratch_views_loop())
+        else:
+            logger.warning("Database upgrade did not succeed; not purging expired scratch Views")
 
         logger.info(f"Server ready")
         yield
 
-        purge_task.cancel()
+        if purge_task is not None:
+            purge_task.cancel()
 
         # Cleanup: stop job monitor
         try:

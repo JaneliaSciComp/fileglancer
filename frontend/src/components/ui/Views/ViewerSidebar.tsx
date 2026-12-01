@@ -53,7 +53,8 @@ export default function ViewerSidebar({
     viewLayers,
     onEdited: markEdited,
     onAddSources: addSources,
-    onAdded: recordAdded
+    onAdded: recordAdded,
+    onRelinked: autosave.refreshVersion
   });
   const sources = useViewSources(bridge, {
     viewLayers,
