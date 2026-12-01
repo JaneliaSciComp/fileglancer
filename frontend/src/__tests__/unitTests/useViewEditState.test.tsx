@@ -45,17 +45,41 @@ describe('useViewEditState', () => {
     expect(result.current.dirty).toBe(false);
   });
 
-  it('discard restores the baseline through the bridge', () => {
+  it('undoSession returns the viewer to the state the tab loaded', () => {
     const fake = makeFakeBridge({ layout: 'xy' });
-    const setState = vi.spyOn(fake.bridge, 'setState');
     const { result } = renderHook(() => useViewEditState(fake.bridge));
+    // NG's own load-time change belongs to the loaded state.
+    fake.change({ layout: 'xy', position: [1] });
+    settle();
     act(() => fake.interact());
     fake.change({ layout: '4panel' });
     settle();
-    act(() => result.current.discard());
-    expect(setState).toHaveBeenCalledWith({ layout: 'xy' });
+    act(() => result.current.markSaved({ layout: '4panel' }));
+    fake.change({ layout: '3d' });
     settle();
+    act(() => result.current.undoSession());
+    expect(fake.bridge.getState()).toEqual({ layout: 'xy', position: [1] });
+    // It differs from the saved state, so autosave writes it.
+    expect(result.current.dirty).toBe(true);
+    settle();
+    expect(result.current.dirty).toBe(true);
+  });
+
+  it('changedThisSession stays true across saves', () => {
+    const fake = makeFakeBridge({ layout: 'xy' });
+    const { result } = renderHook(() => useViewEditState(fake.bridge));
+    expect(result.current.changedThisSession).toBe(false);
+    act(() => fake.interact());
+    fake.change({ layout: '4panel' });
+    settle();
+    expect(result.current.changedThisSession).toBe(true);
+    act(() => result.current.markSaved({ layout: '4panel' }));
     expect(result.current.dirty).toBe(false);
+    expect(result.current.changedThisSession).toBe(true);
+    act(() => result.current.rebaseline());
+    expect(result.current.changedThisSession).toBe(true);
+    act(() => result.current.undoSession());
+    expect(result.current.changedThisSession).toBe(false);
   });
 
   it('markSaved makes the sent state the baseline', () => {
@@ -155,21 +179,34 @@ describe('useViewEditState', () => {
     expect(result.current.dirty).toBe(true);
   });
 
-  it('pending sources mark dirty until saved or discarded', () => {
+  it('pending sources mark dirty until saved', () => {
     const fake = makeFakeBridge({ layers: [] });
     const { result } = renderHook(() => useViewEditState(fake.bridge));
     act(() => result.current.addSources(['k1', 'k1']));
     expect(result.current.pendingSources).toEqual(['k1']);
     expect(result.current.dirty).toBe(true);
-    act(() => result.current.discard());
-    expect(result.current.dirty).toBe(false);
-    act(() => result.current.addSources(['k2']));
     act(() => result.current.markSaved(fake.bridge.getState()));
     expect(result.current.pendingSources).toEqual([]);
     expect(result.current.dirty).toBe(false);
   });
 
-  it('removing a pending source drops it; removing a saved one waits for Save', () => {
+  it('markSaved keeps sources the write did not carry', () => {
+    const fake = makeFakeBridge({ layers: [] });
+    const { result } = renderHook(() => useViewEditState(fake.bridge));
+    act(() => result.current.addSources(['sent', 'later']));
+    act(() => result.current.removeSource('gone'));
+    act(() =>
+      result.current.markSaved(fake.bridge.getState(), {
+        pendingSources: ['sent'],
+        removedSources: []
+      })
+    );
+    expect(result.current.pendingSources).toEqual(['later']);
+    expect(result.current.removedSources).toEqual(['gone']);
+    expect(result.current.dirty).toBe(true);
+  });
+
+  it('removing a pending source drops it; removing a saved one waits for a write', () => {
     const fake = makeFakeBridge({ layers: [] });
     const { result } = renderHook(() => useViewEditState(fake.bridge));
     act(() => result.current.addSources(['new']));
@@ -181,9 +218,6 @@ describe('useViewEditState', () => {
     act(() => result.current.removeSource('saved'));
     expect(result.current.removedSources).toEqual(['saved']);
     expect(result.current.dirty).toBe(true);
-    act(() => result.current.discard());
-    expect(result.current.removedSources).toEqual([]);
-    act(() => result.current.removeSource('saved'));
     act(() => result.current.markSaved(fake.bridge.getState()));
     expect(result.current.removedSources).toEqual([]);
     expect(result.current.dirty).toBe(false);

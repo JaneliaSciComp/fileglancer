@@ -81,7 +81,8 @@ beforeEach(() => {
     removeSource: vi.fn(),
     added: [],
     recordAdded: vi.fn(),
-    discard: vi.fn(),
+    changedThisSession: false,
+    undoSession: vi.fn(),
     markSaved: vi.fn(),
     markEdited: vi.fn(),
     rebaseline: vi.fn()

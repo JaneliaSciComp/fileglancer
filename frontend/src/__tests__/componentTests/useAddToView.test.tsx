@@ -79,7 +79,7 @@ describe('useAddToView', () => {
     const success = vi.spyOn(toast, 'success');
     const { addToView } = setup();
     await addToView([gpb5]);
-    expect(success).toHaveBeenCalledWith('Added 1 channel. Save to keep it.');
+    expect(success).toHaveBeenCalledWith('Added 1 channel.');
     success.mockRestore();
   });
 

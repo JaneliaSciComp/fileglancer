@@ -79,7 +79,7 @@ export default function ViewerSidebar({
       bridge.setState(next);
       markEdited();
     }
-    toast.success(`Removed ${source.label}. Save to keep the change.`);
+    toast.success(`Removed ${source.label}`);
   };
 
   // Shown at once, even past the 4th layer: the owner asked to see it.

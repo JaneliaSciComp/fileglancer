@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { IconType } from 'react-icons';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import { IconButton, Typography } from '@material-tailwind/react';
 import toast from 'react-hot-toast';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
@@ -24,9 +24,11 @@ import {
 import { useCanEditView } from '@/hooks/useCanEditView';
 import { useNeuroglancerViewer } from '@/hooks/useNeuroglancerViewer';
 import { useViewEditState } from '@/hooks/useViewEditState';
+import { useViewAutosave } from '@/hooks/useViewAutosave';
 import { constructNeuroglancerUrl } from '@/utils/neuroglancerUrl';
 import { downloadTextFile } from '@/utils';
 import { copyToClipboard } from '@/utils/copyText';
+import FgButton from '@/components/designSystem/atoms/FgButton';
 import FgIcon from '@/components/designSystem/atoms/FgIcon';
 import FgLink from '@/components/designSystem/atoms/FgLink';
 import LogoSvg from '@/components/ui/Navbar/LogoSvg';
@@ -34,10 +36,9 @@ import ProfileMenu from '@/components/ui/Navbar/ProfileMenu';
 import FgTooltip from '@/components/ui/widgets/FgTooltip';
 import InlineNameEditor from '@/components/ui/widgets/InlineNameEditor';
 import RelinkDialog from '@/components/ui/Dialogs/RelinkDialog';
-import UnsavedChangesDialog from '@/components/ui/Dialogs/UnsavedChangesDialog';
 import type { RelinkTarget } from '@/components/ui/Dialogs/RelinkDialog';
 import ViewBrokenBanner from '@/components/ui/Views/ViewBrokenBanner';
-import ViewSaveControls from '@/components/ui/Views/ViewSaveControls';
+import ViewStatusControls from '@/components/ui/Views/ViewStatusControls';
 import ViewerSidebar from '@/components/ui/Views/ViewerSidebar';
 import type { SidebarTab } from '@/components/ui/Views/ViewerSidebar';
 
@@ -74,24 +75,17 @@ type NgState = Record<string, unknown>;
 // Fits the sidebar's tabs beside its close button.
 const SIDEBAR_MIN_WIDTH_PX = 300;
 
-/** An action the owner confirmed past the unsaved-changes dialog. */
-type PendingAction = {
-  readonly message: string;
-  /** Gets the saved state: the one just saved, or the last saved one. */
-  readonly run: (state: NgState, readKey: string | undefined) => void;
-};
+const STALE_MESSAGE =
+  'This View changed elsewhere. Reload to see the latest version.';
 
-const LEAVE_MESSAGE =
-  'This View has unsaved changes. Leaving this page discards them.';
-const EXPORT_MESSAGE =
-  "This View has unsaved changes. Without saving, this uses the last saved version, which doesn't include them.";
+const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
 const warnChangesLost = () =>
   toast.error('Neuroglancer reloaded, so unsaved changes may have been lost');
 
 export default function NeuroglancerView() {
   const { readKey } = useParams();
-  const navigate = useNavigate();
   // A filled-in favicon tells View tabs apart from other Fileglancer tabs.
   useEffect(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
@@ -108,7 +102,7 @@ export default function NeuroglancerView() {
   // The public read_key endpoint returns only ng_state. Ownership, name and
   // short_key come from the owner's own Views list (cached app-wide); a miss
   // means "not mine" and the title renders read-only.
-  const { updateViewMutation } = useViewsContext();
+  const { allViewsQuery, updateViewMutation } = useViewsContext();
   const owned = useCanEditView(readKey);
   const ownedView = owned.view;
   const canEdit = owned.canEdit;
@@ -119,11 +113,13 @@ export default function NeuroglancerView() {
   const [iframe, setIframe] = useState<HTMLIFrameElement | null>(null);
   const bridge = useNeuroglancerViewer(iframe);
   const editState = useViewEditState(bridge, warnChangesLost);
+  const autosave = useViewAutosave({ view: ownedView, bridge, editState });
+  const stale = autosave.status === 'stale';
   const ngState = stateQuery.data;
 
-  // Set once from the first loaded state: later refetches (rename, Save)
+  // Set once from the first loaded state: later refetches (rename, autosave)
   // must not reload Neuroglancer. Changes after load go through the bridge.
-  // Wait out the mount refetch: a cached state can predate a Save made just
+  // Wait out the mount refetch: a cached state can predate a write made just
   // before leaving this page.
   const [iframeSrc, setIframeSrc] = useState<string | null>(null);
   // nginx serves /neuroglancer/ with a long max-age, so a browser can hold a
@@ -177,55 +173,7 @@ export default function NeuroglancerView() {
     setIframeSrc(bustCache(constructNeuroglancerUrl(ngState, baseUrl)));
   }
   const [relinkTarget, setRelinkTarget] = useState<RelinkTarget | null>(null);
-  const [pendingAction, setPendingAction] = useState<PendingAction | null>(
-    null
-  );
-
-  const dirty = editState.dirty;
   const canAddData = canEdit && bridge.status === 'ready';
-  const saving = updateViewMutation.isPending;
-  useEffect(() => {
-    if (!dirty || !canEdit) {
-      return;
-    }
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-    };
-    // BrowserRouter has no useBlocker, so catch in-app link clicks (logo,
-    // breadcrumb, profile menu) before React Router's Link handles them.
-    // ponytail: same-origin <a> clicks only; browser back/forward and
-    // programmatic navigation still leave without asking.
-    const onLinkClick = (e: MouseEvent) => {
-      if (
-        e.defaultPrevented ||
-        e.button !== 0 ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.shiftKey ||
-        e.altKey
-      ) {
-        return;
-      }
-      const link = (e.target as Element | null)?.closest?.('a[href]');
-      if (
-        !(link instanceof HTMLAnchorElement) ||
-        (link.target && link.target !== '_self') ||
-        link.hasAttribute('download') ||
-        link.origin !== window.location.origin
-      ) {
-        return;
-      }
-      e.preventDefault();
-      const to = link.pathname + link.search + link.hash;
-      setPendingAction({ message: LEAVE_MESSAGE, run: () => navigate(to) });
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    document.addEventListener('click', onLinkClick, true);
-    return () => {
-      window.removeEventListener('beforeunload', onBeforeUnload);
-      document.removeEventListener('click', onLinkClick, true);
-    };
-  }, [dirty, canEdit, navigate]);
 
   // Wait for the version too: mounting the iframe before it arrives would load
   // Neuroglancer once un-busted and again once the ?v= URL replaces it.
@@ -254,18 +202,22 @@ export default function NeuroglancerView() {
   const title = ownedView?.name || (ngState.title as string) || 'Untitled View';
   const externalUrl = constructNeuroglancerUrl(ngState, baseUrl);
 
-  // Owner with unsaved edits: ask first. Otherwise run on the saved state.
-  const confirmUnsaved = (run: PendingAction['run']) => {
-    if (canEdit && dirty) {
-      setPendingAction({ message: EXPORT_MESSAGE, run });
-    } else {
-      run(ngState, readKey);
+  const currentState = (): NgState =>
+    bridge.status === 'ready' ? bridge.getState() : ngState;
+
+  // Copy and export act inside the click (browsers refuse the clipboard and
+  // new tabs once the click's handler has awaited), so the pending write is
+  // stored after, not before. A stale View can't be written.
+  const storePending = () => {
+    if (!stale) {
+      autosave
+        .flush()
+        .catch(error => toast.error(`Couldn't save: ${errorText(error)}`));
     }
   };
 
-  // Takes the key so a Save-and-continue copies the key it was saved under.
-  const handleCopy = async (key: string | undefined) => {
-    const shortLink = `${window.location.origin}/view/${key}`;
+  const handleCopy = async () => {
+    const shortLink = `${window.location.origin}/view/${readKey}`;
     const result = await copyToClipboard(shortLink);
     if (result.success) {
       toast.success('View link copied');
@@ -281,47 +233,16 @@ export default function NeuroglancerView() {
     void containerRef.current?.requestFullscreen?.();
   };
 
-  /** Resolves to what was saved and where, or null if the save failed. */
-  const handleSave = async (): Promise<{
-    state: NgState;
-    readKey: string | undefined;
-  } | null> => {
-    if (!ownedView) {
-      return null;
-    }
-    try {
-      // Inside the try: throws if Neuroglancer is mid-reload.
-      const sent = bridge.getState();
-      await updateViewMutation.mutateAsync({
-        short_key: ownedView!.short_key,
-        ng_state: sent,
-        ...(editState.pendingSources.length > 0 && {
-          unsupported_sharing_keys: editState.pendingSources
-        }),
-        ...(editState.removedSources.length > 0 && {
-          removed_unsupported_sharing_keys: editState.removedSources
-        })
-      });
-      editState.markSaved(sent);
-      toast.success('View saved');
-      return { state: sent, readKey };
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Save failed');
-      return null;
-    }
-  };
-
-  const saveThenRun = async (action: PendingAction) => {
-    const saved = await handleSave();
-    if (saved) {
-      setPendingAction(null);
-      action.run(saved.state, saved.readKey);
-    }
-  };
-
   const handleRelinked = async () => {
     // The relink rewrote the saved state server-side; show it.
-    const { data } = await stateQuery.refetch();
+    const [{ data }, { data: views }] = await Promise.all([
+      stateQuery.refetch(),
+      allViewsQuery.refetch()
+    ]);
+    const relinked = views?.find(v => v.read_key === readKey);
+    if (relinked) {
+      autosave.adoptVersion(relinked.state_version);
+    }
     if (!data) {
       return;
     }
@@ -374,12 +295,12 @@ export default function NeuroglancerView() {
             )}
           </div>
           {canEdit ? (
-            <ViewSaveControls
-              dirty={dirty}
-              onDiscard={editState.discard}
-              onSave={() => void handleSave()}
-              saving={saving}
-              status={bridge.status}
+            <ViewStatusControls
+              bridgeStatus={bridge.status}
+              canUndo={editState.changedThisSession}
+              error={autosave.error}
+              onUndo={editState.undoSession}
+              status={autosave.status}
             />
           ) : null}
         </div>
@@ -404,34 +325,30 @@ export default function NeuroglancerView() {
             <ToolbarIconButton
               icon={HiOutlineShare}
               label="Copy link to share"
-              onClick={() =>
-                confirmUnsaved((_state, key) => void handleCopy(key))
-              }
+              onClick={() => void handleCopy()}
             />
             <ToolbarIconButton
               icon={HiOutlineDownload}
               label="Download JSON"
-              onClick={() =>
-                confirmUnsaved(state =>
-                  downloadTextFile(
-                    JSON.stringify(state, null, 2),
-                    `${title}.json`
-                  )
-                )
-              }
+              onClick={() => {
+                downloadTextFile(
+                  JSON.stringify(currentState(), null, 2),
+                  `${title}.json`
+                );
+                storePending();
+              }}
             />
             <ToolbarIconButton
               icon={HiOutlineExternalLink}
               label="Open in Neuroglancer"
-              onClick={() =>
-                confirmUnsaved(state =>
-                  window.open(
-                    constructNeuroglancerUrl(state, preferredBaseUrl),
-                    '_blank',
-                    'noopener,noreferrer'
-                  )
-                )
-              }
+              onClick={() => {
+                window.open(
+                  constructNeuroglancerUrl(currentState(), preferredBaseUrl),
+                  '_blank',
+                  'noopener,noreferrer'
+                );
+                storePending();
+              }}
             />
             <ToolbarIconButton
               icon={HiOutlineArrowsExpand}
@@ -444,11 +361,31 @@ export default function NeuroglancerView() {
           </FgTooltip>
         </div>
       </div>
+      {stale ? (
+        <div className="flex shrink-0 items-center gap-3 border-b border-warning bg-warning/10 px-4 py-1">
+          <Typography className="text-foreground" variant="small">
+            {STALE_MESSAGE}
+          </Typography>
+          <FgButton
+            onClick={() => window.location.reload()}
+            size="sm"
+            variant="outline"
+          >
+            Reload
+          </FgButton>
+        </div>
+      ) : null}
       {canEdit && ownedView ? (
         <ViewBrokenBanner
-          disabled={dirty}
+          disabled={stale}
           layers={ownedView.layers}
-          onRelink={setRelinkTarget}
+          onRelink={target =>
+            // Store pending edits first: the relink replaces the state.
+            void autosave.flush().then(
+              () => setRelinkTarget(target),
+              error => toast.error(`Couldn't save: ${errorText(error)}`)
+            )
+          }
         />
       ) : null}
       {/* The sidebar floats over Neuroglancer, so the iframe never resizes
@@ -495,18 +432,6 @@ export default function NeuroglancerView() {
           </div>
         ) : null}
       </div>
-      {pendingAction ? (
-        <UnsavedChangesDialog
-          message={pendingAction.message}
-          onClose={() => setPendingAction(null)}
-          onContinue={() => {
-            setPendingAction(null);
-            pendingAction.run(ngState, readKey);
-          }}
-          onSave={() => void saveThenRun(pendingAction)}
-          saving={saving}
-        />
-      ) : null}
       {relinkTarget ? (
         <RelinkDialog
           onClose={() => setRelinkTarget(null)}

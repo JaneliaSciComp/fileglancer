@@ -362,6 +362,9 @@ function buildUrl(
   return url;
 }
 
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 /**
  * Trigger a browser download of in-memory text content as a local file.
  */
@@ -383,6 +386,7 @@ export {
   buildUrl,
   checkSessionValidity,
   downloadTextFile,
+  errorText,
   escapePathForUrl,
   formatDateOnly,
   formatDateString,
