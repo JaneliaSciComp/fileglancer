@@ -753,8 +753,28 @@ def create_app(settings):
         except Exception as e:
             logger.warning(f"Failed to start cluster job monitor: {e}")
 
+        async def _purge_scratch_views_loop():
+            loop = asyncio.get_running_loop()
+
+            def _purge():
+                with db.get_db_session(settings.db_url) as session:
+                    return db.purge_expired_scratch_views(session)
+
+            while True:
+                try:
+                    count = await loop.run_in_executor(None, _purge)
+                    if count:
+                        logger.info(f"Purged {count} expired scratch Views")
+                except Exception as e:
+                    logger.warning(f"Scratch View purge failed: {e}")
+                await asyncio.sleep(24 * 60 * 60)
+
+        purge_task = asyncio.create_task(_purge_scratch_views_loop())
+
         logger.info(f"Server ready")
         yield
+
+        purge_task.cancel()
 
         # Cleanup: stop job monitor
         try:

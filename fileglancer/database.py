@@ -1263,6 +1263,19 @@ def delete_view_snapshot(session: Session, snapshot: ViewSnapshotDB) -> None:
     session.commit()
 
 
+def purge_expired_scratch_views(session: Session, now: Optional[datetime] = None) -> int:
+    """Delete Views with no snapshots not updated for SCRATCH_VIEW_MAX_AGE_DAYS. Returns the count. Commits."""
+    now = now or datetime.now(UTC)
+    # Columns are naive UTC (SQLAlchemy strips tzinfo), so compare against a naive cutoff.
+    cutoff = (now - timedelta(days=SCRATCH_VIEW_MAX_AGE_DAYS)).replace(tzinfo=None)
+    has_snapshot = session.query(ViewSnapshotDB.view_id)
+    views = session.query(ViewDB).filter(ViewDB.updated_at < cutoff, ViewDB.id.not_in(has_snapshot)).all()
+    for view in views:
+        session.delete(view)  # ORM delete so the layer cascade runs
+    session.commit()
+    return len(views)
+
+
 def restore_view_snapshot(session: Session, view: ViewDB, snapshot: ViewSnapshotDB) -> ViewDB:
     """Replace the View's live state and layer rows with copies of the snapshot's. Commits."""
     view.layers.clear()  # delete-orphan cascade removes the old rows
