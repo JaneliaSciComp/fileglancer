@@ -145,6 +145,11 @@ export default function ViewerSidebar({
     markEdited();
   };
 
+  // Add and Sources edit the viewer, so without a ready bridge only
+  // Snapshots (server-side) is offered, whatever tab was last open.
+  const ready = bridge.status === 'ready';
+  const activeTab: SidebarTab = ready ? tab : 'snapshots';
+
   // The panels stay mounted (MT's Tabs.Panel unmounts inactive panels) so
   // switching keeps the browser's folder and checks.
   return (
@@ -156,7 +161,7 @@ export default function ViewerSidebar({
         <Tabs
           className="min-w-0 flex-1"
           onValueChange={value => onTabChange(value as SidebarTab)}
-          value={tab}
+          value={activeTab}
         >
           <Tabs.List className="justify-start items-stretch shrink-0 min-w-fit w-full py-2 bg-surface dark:bg-surface-light">
             <Tabs.Trigger
@@ -165,18 +170,22 @@ export default function ViewerSidebar({
             >
               Snapshots
             </Tabs.Trigger>
-            <Tabs.Trigger
-              className="!text-foreground h-full whitespace-nowrap"
-              value="add"
-            >
-              Add data
-            </Tabs.Trigger>
-            <Tabs.Trigger
-              className="!text-foreground h-full whitespace-nowrap"
-              value="sources"
-            >
-              Sources
-            </Tabs.Trigger>
+            {ready ? (
+              <>
+                <Tabs.Trigger
+                  className="!text-foreground h-full whitespace-nowrap"
+                  value="add"
+                >
+                  Add data
+                </Tabs.Trigger>
+                <Tabs.Trigger
+                  className="!text-foreground h-full whitespace-nowrap"
+                  value="sources"
+                >
+                  Sources
+                </Tabs.Trigger>
+              </>
+            ) : null}
             <Tabs.TriggerIndicator className="h-full" />
           </Tabs.List>
         </Tabs>
@@ -191,14 +200,14 @@ export default function ViewerSidebar({
       </div>
       <div
         aria-label="Add data"
-        className={`min-h-0 flex-1 flex-col overflow-y-auto p-3 ${tab === 'add' ? 'flex' : 'hidden'}`}
+        className={`min-h-0 flex-1 flex-col overflow-y-auto p-3 ${activeTab === 'add' ? 'flex' : 'hidden'}`}
         role="tabpanel"
       >
         <SidebarFileBrowser addToView={addToView} viewSources={viewSources} />
       </div>
       <div
         aria-label="Sources"
-        className={`min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 ${tab === 'sources' ? 'flex' : 'hidden'}`}
+        className={`min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 ${activeTab === 'sources' ? 'flex' : 'hidden'}`}
         role="tabpanel"
       >
         <SourcesList
@@ -211,11 +220,11 @@ export default function ViewerSidebar({
       </div>
       <div
         aria-label="Snapshots"
-        className={`min-h-0 flex-1 flex-col overflow-y-auto p-3 ${tab === 'snapshots' ? 'flex' : 'hidden'}`}
+        className={`min-h-0 flex-1 flex-col overflow-y-auto p-3 ${activeTab === 'snapshots' ? 'flex' : 'hidden'}`}
         role="tabpanel"
       >
         {/* Unmounted when hidden, so leaving the tab cancels an open rename. */}
-        {tab === 'snapshots' ? (
+        {activeTab === 'snapshots' ? (
           <SnapshotsList
             autosave={autosave}
             onRestored={onRestored}

@@ -95,7 +95,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function setup(tab: SidebarTab = 'sources') {
+function setup(status: 'ready' | 'unavailable' = 'ready', tab = 'sources') {
   const fake = makeFakeBridge({
     layers: [
       layer('a DAPI', 'K1', 'a.zarr'),
@@ -104,6 +104,7 @@ function setup(tab: SidebarTab = 'sources') {
     ],
     selectedLayer: { layer: 'a GFP', visible: true }
   });
+  fake.bridge.status = status;
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ViewerSidebar
@@ -118,7 +119,7 @@ function setup(tab: SidebarTab = 'sources') {
         onClose={vi.fn()}
         onRestored={vi.fn()}
         onTabChange={vi.fn()}
-        tab={tab}
+        tab={tab as SidebarTab}
         view={{ snapshots: [] } as unknown as View}
         viewLayers={VIEW_LAYERS}
       />
@@ -127,15 +128,37 @@ function setup(tab: SidebarTab = 'sources') {
   return fake;
 }
 
+describe('ViewerSidebar without a ready bridge', () => {
+  it('offers only Snapshots, even if another tab was selected', () => {
+    setup('unavailable', 'add');
+    expect(screen.queryByRole('tab', { name: 'Add data' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Sources' })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Snapshots' })).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: 'Snapshots' })).toHaveClass(
+      'flex'
+    );
+    expect(
+      screen.getByRole('tabpanel', { name: 'Add data', hidden: true })
+    ).toHaveClass('hidden');
+  });
+
+  it('shows all three tabs when the bridge is ready', () => {
+    setup('ready');
+    for (const name of ['Add data', 'Sources', 'Snapshots']) {
+      expect(screen.getByRole('tab', { name })).toBeInTheDocument();
+    }
+  });
+});
+
 describe('ViewerSidebar Snapshots tab', () => {
   it('has a Snapshots tab that shows the snapshots list', () => {
-    setup('snapshots');
+    setup('ready', 'snapshots');
     expect(screen.getByRole('tab', { name: 'Snapshots' })).toBeInTheDocument();
     expect(screen.getByText('snapshots list')).toBeInTheDocument();
   });
 
   it('unmounts the list on other tabs, so an open rename is cancelled', () => {
-    setup('sources');
+    setup('ready', 'sources');
     expect(screen.queryByText('snapshots list')).not.toBeInTheDocument();
   });
 });
