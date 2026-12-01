@@ -19,6 +19,7 @@ const { useViewStateByReadKey } = vi.hoisted(() => ({
 }));
 const useViewsQuery = vi.hoisted(() => vi.fn(() => ({ data: [] as View[] })));
 const mutateAsync = vi.hoisted(() => vi.fn());
+const createSnapshot = vi.hoisted(() => vi.fn());
 const viewsRefetch = vi.hoisted(() => vi.fn());
 const route = vi.hoisted(() => ({
   readKey: 'rk1'
@@ -43,7 +44,8 @@ vi.mock('@/queries/versionQuery', () => ({
 vi.mock('@/contexts/ViewsContext', () => ({
   useViewsContext: () => ({
     allViewsQuery: { ...useViewsQuery(), refetch: viewsRefetch },
-    updateViewMutation: { mutateAsync }
+    updateViewMutation: { mutateAsync },
+    createViewSnapshotMutation: { mutateAsync: createSnapshot }
   })
 }));
 const ngBase = vi.hoisted(() => ({
@@ -104,9 +106,11 @@ vi.mock('@/components/ui/Views/ViewerSidebar', () => ({
   default: ({
     bridge,
     editState,
+    onRestored,
     tab,
     viewLayers
   }: {
+    onRestored: (v: unknown) => void;
     tab: string;
     viewLayers: { path: string | null }[];
     bridge: { setState: (s: Record<string, unknown>) => void };
@@ -122,6 +126,14 @@ vi.mock('@/components/ui/Views/ViewerSidebar', () => ({
       data-sources={viewLayers.map(l => l.path).join(',')}
       data-tab={tab}
     >
+      <button
+        onClick={() =>
+          onRestored({ ng_state: { restored: true }, state_version: 7 })
+        }
+        type="button"
+      >
+        fake restore
+      </button>
       <button onClick={() => editState.addSources(['plainKey'])} type="button">
         fake add unsupported
       </button>
@@ -660,6 +672,19 @@ describe('NeuroglancerView', () => {
     );
   });
 
+  it('pushes a restored snapshot into the viewer without reloading it', async () => {
+    useViewsQuery.mockReturnValue({ data: [OWNED] });
+    const setState = vi.spyOn(bridgeRef.current!.bridge, 'setState');
+    renderViewer();
+    const src = (screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement).src;
+    await userEvent.click(screen.getByRole('button', { name: /sources/i }));
+    await userEvent.click(screen.getByText('fake restore'));
+    expect(setState).toHaveBeenCalledWith({ restored: true });
+    expect((screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement).src).toBe(
+      src
+    );
+  });
+
   it('pushes the relinked state into the viewer', async () => {
     useViewsQuery.mockReturnValue({ data: [OWNED] });
     const relinked = { layers: [{ name: 'L0', source: 'new' }] };
@@ -755,6 +780,23 @@ describe('NeuroglancerView', () => {
     );
     await userEvent.click(sources);
     expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('Take snapshot creates one and opens the Snapshots tab', async () => {
+    useViewsQuery.mockReturnValue({ data: [OWNED] });
+    createSnapshot.mockReset();
+    createSnapshot.mockResolvedValue({});
+    renderViewer();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Take snapshot' })
+    );
+    expect(createSnapshot).toHaveBeenCalledWith({
+      short_key: 'sk1',
+      name: expect.stringMatching(/^Snapshot \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+    });
+    expect(
+      await screen.findByRole('complementary', { name: 'View data sidebar' })
+    ).toHaveAttribute('data-tab', 'snapshots');
   });
 
   it('toggling the sidebar keeps the same iframe', async () => {

@@ -5,22 +5,28 @@ import { HiX } from 'react-icons/hi';
 
 import FgIcon from '@/components/designSystem/atoms/FgIcon';
 import SidebarFileBrowser from '@/components/ui/Views/SidebarFileBrowser';
+import SnapshotsList from '@/components/ui/Views/SnapshotsList';
 import SourcesList from '@/components/ui/Views/SourcesList';
 import { useAddToView } from '@/hooks/useAddToView';
 import { useViewSources } from '@/hooks/useViewSources';
+import type { ViewAutosave } from '@/hooks/useViewAutosave';
 import type { NeuroglancerBridge } from '@/hooks/useNeuroglancerViewer';
 import type { LiveSource } from '@/hooks/useViewSources';
 import type { ViewEditState } from '@/hooks/useViewEditState';
-import type { ViewLayer } from '@/queries/viewQueries';
+import type { View, ViewLayer } from '@/queries/viewQueries';
 import type { NgState } from '@/utils/viewCheckout';
 
-export type SidebarTab = 'add' | 'sources';
+export type SidebarTab = 'add' | 'sources' | 'snapshots';
 
 type ViewerSidebarProps = {
   readonly bridge: NeuroglancerBridge;
   /** The View's saved layer rows. */
   readonly viewLayers: ViewLayer[];
   readonly editState: ViewEditState;
+  readonly view: View;
+  readonly autosave: ViewAutosave;
+  /** The View the server returned after a snapshot restore. */
+  readonly onRestored: (view: View) => void;
   readonly onClose: () => void;
   readonly tab: SidebarTab;
   readonly onTabChange: (tab: SidebarTab) => void;
@@ -35,6 +41,9 @@ export default function ViewerSidebar({
   bridge,
   viewLayers,
   editState,
+  view,
+  autosave,
+  onRestored,
   onClose,
   tab,
   onTabChange
@@ -136,7 +145,7 @@ export default function ViewerSidebar({
     markEdited();
   };
 
-  // Both tabs stay mounted (MT's Tabs.Panel unmounts inactive panels) so
+  // The panels stay mounted (MT's Tabs.Panel unmounts inactive panels) so
   // switching keeps the browser's folder and checks.
   return (
     <aside aria-label="View data sidebar" className="flex h-full flex-col">
@@ -150,6 +159,12 @@ export default function ViewerSidebar({
           value={tab}
         >
           <Tabs.List className="justify-start items-stretch shrink-0 min-w-fit w-full py-2 bg-surface dark:bg-surface-light">
+            <Tabs.Trigger
+              className="!text-foreground h-full whitespace-nowrap"
+              value="snapshots"
+            >
+              Snapshots
+            </Tabs.Trigger>
             <Tabs.Trigger
               className="!text-foreground h-full whitespace-nowrap"
               value="add"
@@ -193,6 +208,20 @@ export default function ViewerSidebar({
           onToggleLayer={toggleLayer}
           sources={sources}
         />
+      </div>
+      <div
+        aria-label="Snapshots"
+        className={`min-h-0 flex-1 flex-col overflow-y-auto p-3 ${tab === 'snapshots' ? 'flex' : 'hidden'}`}
+        role="tabpanel"
+      >
+        {/* Unmounted when hidden, so leaving the tab cancels an open rename. */}
+        {tab === 'snapshots' ? (
+          <SnapshotsList
+            autosave={autosave}
+            onRestored={onRestored}
+            view={view}
+          />
+        ) : null}
       </div>
     </aside>
   );

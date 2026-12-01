@@ -12,6 +12,8 @@ type InlineNameEditorProps = {
   readonly label: string;
   readonly onSave: (name: string) => Promise<void>;
   readonly className?: string;
+  /** Opens in edit mode; remount (change `key`) to open it again. */
+  readonly startEditing?: boolean;
   // ponytail: 'paragraph' isn't a valid Material Tailwind Typography `type`
   // (only h1-h6 | lead | p | small); 'p' is the closest body-text size.
   readonly typographyType?: 'h6' | 'lead' | 'p';
@@ -25,9 +27,10 @@ export default function InlineNameEditor({
   label,
   onSave,
   className = 'text-foreground font-bold truncate',
+  startEditing = false,
   typographyType = 'h6'
 }: InlineNameEditorProps) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(startEditing);
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
 
