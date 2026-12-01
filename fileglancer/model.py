@@ -230,6 +230,16 @@ class ViewLayer(BaseModel):
     broken: bool = Field(default=False, description="True if the backing Data Link was deleted")
 
 
+class ViewSnapshot(BaseModel):
+    """A named, restorable copy of a View's state."""
+    model_config = ConfigDict(from_attributes=True)
+
+    key: str = Field(description="Key that opens this snapshot read-only")
+    name: str = Field(description="Display name of the snapshot")
+    created_at: datetime = Field(description="When this snapshot was taken")
+    broken: bool = Field(default=False, description="True if a Data Link behind the snapshot was deleted")
+
+
 class View(BaseModel):
     """A Neuroglancer View: saved NG state + its layers + sharing settings."""
     model_config = ConfigDict(from_attributes=True)
@@ -243,6 +253,8 @@ class View(BaseModel):
     created_at: datetime = Field(description="When this View was created")
     updated_at: datetime = Field(description="When this View was last updated")
     layers: List[ViewLayer] = Field(default_factory=list, description="The layers of this View")
+    snapshots: List[ViewSnapshot] = Field(default_factory=list, description="Saved snapshots of this View")
+    state_version: int = Field(default=0, description="Bumped whenever the live state is replaced")
 
 
 class ViewResponse(BaseModel):
@@ -265,12 +277,15 @@ class ViewCreateRequest(BaseModel):
     ng_state: Dict = Field(description="The Neuroglancer state JSON")
     sharing_mode: Literal['private', 'read'] = Field(default='read', description="'private' or 'read'")
     layers: List[ViewLayerInput] = Field(default_factory=list, description="Layers backing this View")
+    snapshot_name: Optional[str] = Field(default=None, description="Also save a snapshot of the new View under this name")
 
 
 class ViewUpdateRequest(BaseModel):
     """Request body for an owner update (rename / restate)."""
     name: Optional[str] = Field(default=None, description="New display name")
     ng_state: Optional[Dict] = Field(default=None, description="Replacement Neuroglancer state JSON")
+    state_version: Optional[int] = Field(
+        default=None, description="The state_version the client last saw; a mismatch returns 409")
     unsupported_sharing_keys: Optional[List[str]] = Field(
         default=None,
         description="Data Links of added datasets that can't load as Neuroglancer layers; "
@@ -278,6 +293,16 @@ class ViewUpdateRequest(BaseModel):
     removed_unsupported_sharing_keys: Optional[List[str]] = Field(
         default=None,
         description="Data Links whose unsupported source rows to drop from the View")
+
+
+class ViewSnapshotCreateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, description="Snapshot name; defaults server-side")
+    ng_state: Optional[Dict] = Field(default=None, description="State to store instead of the live one (needs source_key)")
+    source_key: Optional[str] = Field(default=None, description="Key of the snapshot that ng_state was edited from")
+
+
+class ViewSnapshotRenameRequest(BaseModel):
+    name: str = Field(description="New snapshot name")
 
 
 class ViewSummary(BaseModel):

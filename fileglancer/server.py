@@ -1635,14 +1635,18 @@ def create_app(settings):
     # read_key (bearer token). A future PR adds "public" (unauthenticated/listed)
     # vs owner-only semantics; until then sharing_mode is a stored label only.
     @app.get("/ngview/{key}", name="get_view_state", include_in_schema=False)
-    async def get_view_state(key: str = Path(..., description="A View's read key")):
+    async def get_view_state(key: str = Path(..., description="A View's read key or a View snapshot key")):
         with db.get_db_session(settings.db_url) as session:
             view = db.get_view_by_read_key(session, key)
-            if not view:
-                raise HTTPException(status_code=404, detail="View not found")
-            # Title is the View's name (single source of truth); inject it so the
-            # embedded viewer titles from the current name and survives renames.
-            state = {**view.ng_state, "title": view.name}
+            if view:
+                # Title is the View's name (single source of truth); inject it so the
+                # embedded viewer titles from the current name and survives renames.
+                state = {**view.ng_state, "title": view.name}
+            else:
+                snapshot = db.get_view_snapshot_by_key(session, key)
+                if not snapshot:
+                    raise HTTPException(status_code=404, detail="View not found")
+                state = {**snapshot.ng_state, "title": f"{snapshot.view.name} \u2013 {snapshot.name}"}
             return JSONResponse(content=state, headers={"Cache-Control": "no-store"})
 
 
@@ -1781,7 +1785,8 @@ def create_app(settings):
                     "url_prefix": url_prefix,
                 })
             view = db.create_view(session, username, payload.name, payload.ng_state,
-                                  layers, payload.sharing_mode)
+                                  layers, payload.sharing_mode,
+                                  snapshot_name=payload.snapshot_name)
             return View.model_validate(view)
 
     @app.get("/api/neuroglancer/views", response_model=ViewResponse,
@@ -1852,11 +1857,74 @@ def create_app(settings):
                 if not pp:
                     raise HTTPException(status_code=400, detail=f"Unknown data link sharing key: {key}")
                 unsupported.append(pp)
-            view = db.update_view(session, view, name=payload.name,
-                                  ng_state=payload.ng_state, proxy_url=_proxy_url(settings, request),
-                                  unsupported=unsupported,
-                                  removed_unsupported=payload.removed_unsupported_sharing_keys)
+            try:
+                view = db.update_view(session, view, name=payload.name,
+                                      ng_state=payload.ng_state, proxy_url=_proxy_url(settings, request),
+                                      unsupported=unsupported,
+                                      removed_unsupported=payload.removed_unsupported_sharing_keys,
+                                      expected_state_version=payload.state_version)
+            except db.StaleViewError:
+                raise HTTPException(status_code=409, detail="View changed elsewhere")
             return View.model_validate(view)
+
+    def _editable_view_and_snapshot(session, short_key, username, snapshot_key=None):
+        view = db.get_view_by_short_key(session, short_key)
+        if not view or not _can_edit_view(view, username):
+            raise HTTPException(status_code=404, detail="View not found")
+        if snapshot_key is None:
+            return view, None
+        snapshot = db.get_view_snapshot(session, view, snapshot_key)
+        if not snapshot:
+            raise HTTPException(status_code=404, detail="Snapshot not found")
+        return view, snapshot
+
+    @app.post("/api/neuroglancer/views/{short_key}/snapshots", response_model=ViewSnapshot,
+              description="Save a snapshot of one of the current user's Views")
+    async def create_view_snapshot_endpoint(request: Request,
+                                            payload: ViewSnapshotCreateRequest,
+                                            short_key: str = Path(..., description="The View's short key"),
+                                            username: str = Depends(get_current_user)):
+        with db.get_db_session(settings.db_url) as session:
+            view, _ = _editable_view_and_snapshot(session, short_key, username)
+            if payload.ng_state is None:
+                snapshot = db.create_view_snapshot(session, view, name=payload.name)
+            else:
+                if not payload.source_key:
+                    raise HTTPException(status_code=400, detail="source_key is required with ng_state")
+                source = db.get_view_snapshot(session, view, payload.source_key)
+                if not source:
+                    raise HTTPException(status_code=404, detail="Snapshot not found")
+                snapshot = db.branch_view_snapshot(session, view, source, payload.ng_state, name=payload.name,
+                                                   proxy_url=_proxy_url(settings, request))
+            return ViewSnapshot.model_validate(snapshot)
+
+    @app.put("/api/neuroglancer/views/{short_key}/snapshots/{key}", response_model=ViewSnapshot,
+             description="Rename a View snapshot")
+    async def rename_view_snapshot_endpoint(payload: ViewSnapshotRenameRequest,
+                                            short_key: str = Path(..., description="The View's short key"),
+                                            key: str = Path(..., description="The snapshot key"),
+                                            username: str = Depends(get_current_user)):
+        with db.get_db_session(settings.db_url) as session:
+            _, snapshot = _editable_view_and_snapshot(session, short_key, username, key)
+            return ViewSnapshot.model_validate(db.rename_view_snapshot(session, snapshot, payload.name))
+
+    @app.delete("/api/neuroglancer/views/{short_key}/snapshots/{key}", status_code=204,
+                description="Delete a View snapshot")
+    async def delete_view_snapshot_endpoint(short_key: str = Path(..., description="The View's short key"),
+                                            key: str = Path(..., description="The snapshot key"),
+                                            username: str = Depends(get_current_user)):
+        with db.get_db_session(settings.db_url) as session:
+            _, snapshot = _editable_view_and_snapshot(session, short_key, username, key)
+            db.delete_view_snapshot(session, snapshot)
+
+    @app.post("/api/neuroglancer/views/{short_key}/snapshots/{key}/restore", response_model=View,
+              description="Replace a View's live state with a snapshot's")
+    async def restore_view_snapshot_endpoint(short_key: str = Path(..., description="The View's short key"),
+                                             key: str = Path(..., description="The snapshot key"),
+                                             username: str = Depends(get_current_user)):
+        with db.get_db_session(settings.db_url) as session:
+            view, snapshot = _editable_view_and_snapshot(session, short_key, username, key)
+            return View.model_validate(db.restore_view_snapshot(session, view, snapshot))
 
     @app.post("/api/neuroglancer/views/{short_key}/remove-sources", response_model=View,
               description="Remove datasets (all their layers) from one of the current user's Views")
