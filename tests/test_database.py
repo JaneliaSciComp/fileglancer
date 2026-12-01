@@ -1339,3 +1339,38 @@ def test_restore_broken_snapshot_keeps_dataset_identity(db_session, fsp):
     row = next(l for l in view.layers if l.broken)
     assert (row.fsp_name, row.path, row.sharing_key, row.url_prefix) == \
            (pp.fsp_name, pp.path, pp.sharing_key, pp.url_prefix)
+
+
+def _view(db_session, age_days=0):
+    view = _view_with_two_layers(db_session)
+    view.updated_at = datetime.now(UTC) - timedelta(days=age_days)
+    db_session.commit()
+    return view
+
+
+def test_purge_deletes_only_old_scratch_views(db_session):
+    old_scratch = _view(db_session, age_days=31)
+    fresh_scratch = _view(db_session, age_days=29)
+    old_kept = _view(db_session, age_days=400)
+    create_view_snapshot(db_session, old_kept)
+    old_kept.updated_at = datetime.now(UTC) - timedelta(days=400)
+    db_session.commit()
+    ids = (old_scratch.id, fresh_scratch.id, old_kept.id)
+    assert purge_expired_scratch_views(db_session) == 1
+    remaining = {v.id for v in db_session.query(ViewDB).all()}
+    assert remaining == {ids[1], ids[2]}
+    assert db_session.query(ViewLayerDB).filter_by(view_id=ids[0]).count() == 0
+
+
+def test_purge_handles_naive_datetimes(db_session):
+    _view(db_session, age_days=0)  # SQLite round-trips updated_at naive
+    assert purge_expired_scratch_views(db_session) == 0
+
+
+def test_view_survives_purge_after_last_snapshot_deleted(db_session):
+    v = _view(db_session, age_days=90)
+    snap = create_view_snapshot(db_session, v)
+    v.updated_at = datetime.now(UTC) - timedelta(days=90)
+    db_session.commit()
+    delete_view_snapshot(db_session, snap)
+    assert purge_expired_scratch_views(db_session) == 0
