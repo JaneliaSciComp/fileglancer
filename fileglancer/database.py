@@ -1487,12 +1487,13 @@ def _path_aliases(path: str) -> List[str]:
 
 
 def get_views_for_dataset(session: Session, owner: str, fsp_name: str, path: str) -> List[ViewDB]:
-    """The owner's Views with a working layer on this dataset, matched by
+    """The owner's Views with a working live layer on this dataset, matched by
     (fsp_name, path) so layers without a Data Link (cloud buckets, externally
     mapped paths) count too. IN-subquery for the reason in get_views_for_data_link."""
     layer_view_ids = (
         session.query(ViewLayerDB.view_id)
-        .filter(ViewLayerDB.broken.is_(False),
+        .filter(ViewLayerDB.snapshot_id.is_(None),  # live rows only
+                ViewLayerDB.broken.is_(False),
                 ViewLayerDB.fsp_name == fsp_name,
                 ViewLayerDB.path.in_(_path_aliases(path)))
     )
@@ -1530,14 +1531,15 @@ def relink_broken_layers(session: Session, views: List[ViewDB], proxied_path: Pr
     edit-link session would pass just the View being edited). Commits."""
     pp = proxied_path
     new_segment = data_link_segment(pp.sharing_key, pp.url_prefix)
-    changed = []
-    for view in views:
-        rows = [l for l in view.layers
+
+    def repair(owner, rows_source) -> bool:
+        """Repair one owner (the View or one of its snapshots). True if changed."""
+        rows = [l for l in rows_source
                 if l.broken and l.sharing_key and l.url_prefix is not None
                 and l.fsp_name == pp.fsp_name and l.path in _path_aliases(pp.path)]
         if not rows:
-            continue
-        state = copy.deepcopy(view.ng_state)
+            return False
+        state = copy.deepcopy(owner.ng_state)
         if 'layers' in state:
             for old_segment in {data_link_segment(l.sharing_key, l.url_prefix) for l in rows}:
                 state['layers'] = [
@@ -1549,10 +1551,18 @@ def relink_broken_layers(session: Session, views: List[ViewDB], proxied_path: Pr
             row.url_prefix = pp.url_prefix
             row.data_link_id = pp.id
             row.broken = False
-        view.ng_state = state  # reassign: plain JSON columns don't track in-place edits
-        view.state_version += 1
-        view.updated_at = datetime.now(UTC)
-        changed.append(view)
+        owner.ng_state = state  # reassign: plain JSON columns don't track in-place edits
+        return True
+
+    changed = []
+    for view in views:
+        live = repair(view, view.layers)
+        snaps = [repair(snap, snap.layers) for snap in view.snapshots]
+        if live:
+            view.state_version += 1
+            view.updated_at = datetime.now(UTC)
+        if live or any(snaps):
+            changed.append(view)
     session.commit()
     return changed
 
