@@ -6,6 +6,7 @@ import toast from 'react-hot-toast';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { PiDotsSixVerticalBold } from 'react-icons/pi';
 import {
+  HiCamera,
   HiOutlineShare,
   HiOutlineDownload,
   HiOutlineExternalLink,
@@ -15,7 +16,11 @@ import {
 } from 'react-icons/hi';
 
 import useVersionQuery from '@/queries/versionQuery';
-import { useViewStateByReadKey } from '@/queries/viewQueries';
+import {
+  defaultSnapshotName,
+  useViewStateByReadKey
+} from '@/queries/viewQueries';
+import type { View } from '@/queries/viewQueries';
 import { useViewsContext } from '@/contexts/ViewsContext';
 import {
   useDefaultNeuroglancerBaseUrl,
@@ -47,19 +52,22 @@ type ToolbarIconButtonProps = {
   readonly icon: IconType;
   readonly onClick: () => void;
   readonly pressed?: boolean;
+  readonly disabled?: boolean;
 };
 
 function ToolbarIconButton({
   label,
   icon,
   onClick,
-  pressed
+  pressed,
+  disabled
 }: ToolbarIconButtonProps) {
   return (
     <FgTooltip label={label}>
       <IconButton
         aria-label={label}
         aria-pressed={pressed}
+        disabled={disabled}
         onClick={onClick}
         size="sm"
         variant="ghost"
@@ -102,7 +110,8 @@ export default function NeuroglancerView() {
   // The public read_key endpoint returns only ng_state. Ownership, name and
   // short_key come from the owner's own Views list (cached app-wide); a miss
   // means "not mine" and the title renders read-only.
-  const { allViewsQuery, updateViewMutation } = useViewsContext();
+  const { allViewsQuery, updateViewMutation, createViewSnapshotMutation } =
+    useViewsContext();
   const owned = useCanEditView(readKey);
   const ownedView = owned.view;
   const canEdit = owned.canEdit;
@@ -254,6 +263,43 @@ export default function NeuroglancerView() {
     }
   };
 
+  // A snapshot restore changed the View server-side; show it. The iframe
+  // reloads only when the bridge can't take the state.
+  const handleRestored = (restored: View) => {
+    autosave.adoptVersion(restored.state_version);
+    if (bridge.status === 'ready') {
+      bridge.setState(restored.ng_state);
+      editState.markSaved(restored.ng_state);
+    } else {
+      setIframeSrc(
+        bustCache(constructNeuroglancerUrl(restored.ng_state, baseUrl))
+      );
+    }
+  };
+
+  /** Snapshots the live View, then shows the list it joined. */
+  const handleSnapshotView = async () => {
+    if (!ownedView) {
+      return;
+    }
+    try {
+      await autosave.flush();
+    } catch (error) {
+      toast.error(`Couldn't save: ${errorText(error)}`);
+      return;
+    }
+    try {
+      await createViewSnapshotMutation.mutateAsync({
+        short_key: ownedView.short_key,
+        name: defaultSnapshotName()
+      });
+      toast.success('Snapshot taken');
+      setSidebarTab('snapshots');
+    } catch (error) {
+      toast.error(`Couldn't take snapshot: ${errorText(error)}`);
+    }
+  };
+
   return (
     <div
       className="flex h-full w-full flex-col bg-background"
@@ -306,6 +352,14 @@ export default function NeuroglancerView() {
         </div>
         <div className="flex shrink-0 items-center gap-4">
           <div className="flex items-center gap-1">
+            {canAddData && ownedView ? (
+              <ToolbarIconButton
+                disabled={stale || createViewSnapshotMutation.isPending}
+                icon={HiCamera}
+                label="Take snapshot"
+                onClick={() => void handleSnapshotView()}
+              />
+            ) : null}
             {canAddData ? (
               <ToolbarIconButton
                 icon={HiOutlinePlusCircle}
@@ -397,15 +451,15 @@ export default function NeuroglancerView() {
           src={iframeSrc ?? externalUrl}
           title="Neuroglancer viewer"
         />
-        {canAddData && sidebarTab ? (
+        {canAddData && ownedView && sidebarTab ? (
           <div
             className={`absolute inset-0 ${resizing ? 'cursor-col-resize' : 'pointer-events-none'}`}
           >
             <PanelGroup autoSaveId="viewer-sidebar" direction="horizontal">
               <Panel id="viewer-spacer" order={1} />
               <PanelResizeHandle
-                onDragging={setResizing}
                 className="group pointer-events-auto relative w-3 bg-surface border-l border-surface hover:border-secondary/60"
+                onDragging={setResizing}
               >
                 <FgIcon
                   className="stroke-2 absolute -left-1 top-1/2 stroke-surface-foreground pointer-events-none"
@@ -420,11 +474,14 @@ export default function NeuroglancerView() {
                 order={2}
               >
                 <ViewerSidebar
+                  autosave={autosave}
                   bridge={bridge}
                   editState={editState}
                   onClose={() => setSidebarTab(null)}
+                  onRestored={handleRestored}
                   onTabChange={setSidebarTab}
                   tab={sidebarTab}
+                  view={ownedView}
                   viewLayers={ownedView?.layers ?? []}
                 />
               </Panel>

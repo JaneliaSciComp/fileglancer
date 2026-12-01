@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 
 import { makeFakeBridge } from '@/__tests__/mocks/fakeNeuroglancer';
 import type { ViewEditState } from '@/hooks/useViewEditState';
-import type { ViewLayer } from '@/queries/viewQueries';
+import type { View, ViewLayer } from '@/queries/viewQueries';
 
 vi.mock('@/components/ui/Views/SidebarFileBrowser', () => ({
   default: () => null
@@ -42,7 +42,12 @@ vi.mock('@/components/ui/Views/DatasetRow', () => ({
   )
 }));
 
+vi.mock('@/components/ui/Views/SnapshotsList', () => ({
+  default: () => <div>snapshots list</div>
+}));
+
 import ViewerSidebar from '@/components/ui/Views/ViewerSidebar';
+import type { SidebarTab } from '@/components/ui/Views/ViewerSidebar';
 
 const layer = (name: string, key: string, prefix: string) => ({
   name,
@@ -90,7 +95,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function setup() {
+function setup(tab: SidebarTab = 'sources') {
   const fake = makeFakeBridge({
     layers: [
       layer('a DAPI', 'K1', 'a.zarr'),
@@ -103,16 +108,37 @@ function setup() {
     <QueryClientProvider client={new QueryClient()}>
       <ViewerSidebar
         bridge={fake.bridge}
+        autosave={{
+          status: 'idle',
+          error: null,
+          flush: vi.fn(),
+          adoptVersion: vi.fn()
+        }}
         editState={editState}
         onClose={vi.fn()}
+        onRestored={vi.fn()}
         onTabChange={vi.fn()}
-        tab="sources"
+        tab={tab}
+        view={{ snapshots: [] } as unknown as View}
         viewLayers={VIEW_LAYERS}
       />
     </QueryClientProvider>
   );
   return fake;
 }
+
+describe('ViewerSidebar Snapshots tab', () => {
+  it('has a Snapshots tab that shows the snapshots list', () => {
+    setup('snapshots');
+    expect(screen.getByRole('tab', { name: 'Snapshots' })).toBeInTheDocument();
+    expect(screen.getByText('snapshots list')).toBeInTheDocument();
+  });
+
+  it('unmounts the list on other tabs, so an open rename is cancelled', () => {
+    setup('sources');
+    expect(screen.queryByText('snapshots list')).not.toBeInTheDocument();
+  });
+});
 
 describe('ViewerSidebar Sources tab', () => {
   it('lists the datasets in the viewer', () => {
