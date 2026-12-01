@@ -5,7 +5,11 @@ import { IconButton, Typography } from '@material-tailwind/react';
 import type { ColumnDef } from '@tanstack/react-table';
 import toast from 'react-hot-toast';
 
-import { isRelinkableLayer, type View } from '@/queries/viewQueries';
+import {
+  isRelinkableLayer,
+  scratchExpiry,
+  type View
+} from '@/queries/viewQueries';
 import {
   downloadTextFile,
   formatDateString,
@@ -231,15 +235,33 @@ function SourcesResizeHandle({
   );
 }
 
-export function useNGViewsColumns(
-  onRename: (item: View) => void,
-  onDelete: (item: View) => void,
-  sourcesColWidth: number | null,
-  onSourcesResize: (next: number) => void,
-  onBrokenSource: (target: BrokenSourceTarget) => void,
-  onRemoveSource: (target: RemoveSourceTarget) => void,
-  onRemoveDatasets: (item: View) => void
-): ColumnDef<View>[] {
+const dateCell = (iso: string) => (
+  <div className="flex items-center justify-start h-full text-left">
+    <Typography className="text-foreground truncate text-left" variant="small">
+      {formatDateString(iso)}
+    </Typography>
+  </div>
+);
+
+export function useNGViewsColumns({
+  onRename,
+  onDelete,
+  sourcesColWidth,
+  onSourcesResize,
+  onBrokenSource,
+  onRemoveSource,
+  onRemoveDatasets,
+  mode
+}: {
+  readonly onRename: (item: View) => void;
+  readonly onDelete: (item: View) => void;
+  readonly sourcesColWidth: number | null;
+  readonly onSourcesResize: (next: number) => void;
+  readonly onBrokenSource: (target: BrokenSourceTarget) => void;
+  readonly onRemoveSource: (target: RemoveSourceTarget) => void;
+  readonly onRemoveDatasets: (item: View) => void;
+  readonly mode: 'kept' | 'scratch';
+}): ColumnDef<View>[] {
   const displayPath = useSourceDisplayPath();
 
   return useMemo(
@@ -399,21 +421,41 @@ export function useNGViewsColumns(
         },
         enableSorting: false
       },
-      {
-        accessorKey: 'updated_at',
-        header: 'Updated',
-        cell: ({ cell }) => (
-          <div className="flex items-center justify-start h-full text-left">
-            <Typography
-              className="text-foreground truncate text-left"
-              variant="small"
-            >
-              {formatDateString(cell.getValue() as string)}
-            </Typography>
-          </div>
-        ),
-        enableSorting: true
-      },
+      ...(mode === 'kept'
+        ? [
+            {
+              id: 'snapshots',
+              header: 'Snapshots',
+              accessorFn: (row: View) => row.snapshots.length,
+              cell: ({ getValue }: { getValue: () => unknown }) => (
+                <div className="flex items-center justify-start h-full text-left">
+                  <Typography
+                    className="text-foreground text-left"
+                    variant="small"
+                  >
+                    {getValue() as number}
+                  </Typography>
+                </div>
+              ),
+              enableSorting: true
+            } satisfies ColumnDef<View>
+          ]
+        : []),
+      mode === 'kept'
+        ? {
+            accessorKey: 'updated_at',
+            header: 'Updated',
+            cell: ({ cell }) => dateCell(cell.getValue() as string),
+            enableSorting: true
+          }
+        : {
+            id: 'expires',
+            header: 'Expires',
+            accessorFn: row => scratchExpiry(row).getTime(),
+            cell: ({ row }) =>
+              dateCell(scratchExpiry(row.original).toISOString()),
+            enableSorting: true
+          },
       {
         id: 'actions',
         header: 'Actions',
@@ -436,7 +478,8 @@ export function useNGViewsColumns(
       onRemoveDatasets,
       sourcesColWidth,
       onSourcesResize,
-      displayPath
+      displayPath,
+      mode
     ]
   );
 }

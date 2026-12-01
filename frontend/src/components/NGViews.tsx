@@ -1,5 +1,5 @@
-import { useCallback, useState } from 'react';
-import { Typography } from '@material-tailwind/react';
+import { useCallback, useMemo, useState } from 'react';
+import { Tabs, Typography } from '@material-tailwind/react';
 import toast from 'react-hot-toast';
 
 import { TableCard } from '@/components/ui/Table/TableCard';
@@ -14,9 +14,28 @@ import RemoveDatasetsDialog from '@/components/ui/Dialogs/RemoveDatasetsDialog';
 import FgButton from '@/components/designSystem/atoms/FgButton';
 import FgInput from '@/components/designSystem/atoms/formElements/FgInput';
 import { useViewsContext } from '@/contexts/ViewsContext';
-import type { View } from '@/queries/viewQueries';
+import { useInternalNeuroglancerBaseUrl } from '@/hooks/useDefaultNeuroglancerBaseUrl';
+import {
+  SCRATCH_VIEW_MAX_AGE_DAYS,
+  isScratchView,
+  type View
+} from '@/queries/viewQueries';
+
+// Autosave reads the embedded viewer's state, which the browser allows only
+// when Neuroglancer is served from Fileglancer's own origin.
+function isSameOrigin(url: string | null): boolean {
+  if (!url) {
+    return false;
+  }
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
 
 export default function NGViews() {
+  const autosaves = isSameOrigin(useInternalNeuroglancerBaseUrl());
   const {
     allViewsQuery,
     updateViewMutation,
@@ -24,6 +43,7 @@ export default function NGViews() {
     removeViewSourcesMutation
   } = useViewsContext();
 
+  const [tab, setTab] = useState<'kept' | 'scratch'>('kept');
   const [renameItem, setRenameItem] = useState<View | undefined>(undefined);
   const [renameValue, setRenameValue] = useState('');
   const [deleteItem, setDeleteItem] = useState<View | undefined>(undefined);
@@ -104,15 +124,24 @@ export default function NGViews() {
     }
   };
 
-  const columns = useNGViewsColumns(
-    handleOpenRename,
-    setDeleteItem,
+  const columns = useNGViewsColumns({
+    onRename: handleOpenRename,
+    onDelete: setDeleteItem,
     sourcesColWidth,
-    handleSourcesResize,
-    setBrokenTarget,
-    setRemoveSourceTarget,
-    setRemoveDatasetsItem
-  );
+    onSourcesResize: handleSourcesResize,
+    onBrokenSource: setBrokenTarget,
+    onRemoveSource: setRemoveSourceTarget,
+    onRemoveDatasets: setRemoveDatasetsItem,
+    mode: tab
+  });
+
+  const { kept, scratch } = useMemo(() => {
+    const all = allViewsQuery.data || [];
+    return {
+      kept: all.filter(v => !isScratchView(v)),
+      scratch: all.filter(isScratchView)
+    };
+  }, [allViewsQuery.data]);
 
   // minmax tracks start at their max and shrink toward their min on
   // narrower screens. Content never sizes a track, so the header and every
@@ -121,6 +150,10 @@ export default function NGViews() {
   const sourcesTrack =
     sourcesColWidth === null ? 'minmax(160px, 420px)' : `${sourcesColWidth}px`;
   const gridColsStyle = `minmax(100px, 160px) 100px ${sourcesTrack} minmax(150px, 160px) 56px`;
+  const keptGridColsStyle = gridColsStyle.replace(
+    /(?= minmax\(150px)/,
+    ' 100px'
+  );
 
   return (
     <>
@@ -129,15 +162,37 @@ export default function NGViews() {
           Views
         </Typography>
         <Typography className="mb-4 text-foreground">
-          Your saved Views.
+          A View is a Neuroglancer scene
+          {autosaves
+            ? ' that saves as you work, so its link always shows your latest changes'
+            : ''}
+          . Take a snapshot to freeze a version and keep the View; Views without
+          a snapshot are scratch Views and expire.
+        </Typography>
+
+        <Tabs onValueChange={v => setTab(v as 'kept' | 'scratch')} value={tab}>
+          <Tabs.List className="justify-start mb-4 bg-surface dark:bg-surface-light">
+            <Tabs.Trigger className="!text-foreground" value="kept">
+              Views ({kept.length})
+            </Tabs.Trigger>
+            <Tabs.Trigger className="!text-foreground" value="scratch">
+              Scratch ({scratch.length})
+            </Tabs.Trigger>
+            <Tabs.TriggerIndicator />
+          </Tabs.List>
+        </Tabs>
+        <Typography className="mb-4 text-foreground">
+          {tab === 'kept'
+            ? 'Views with at least one snapshot. Fileglancer keeps them until you delete them.'
+            : `Views with no snapshots. Fileglancer deletes each one ${SCRATCH_VIEW_MAX_AGE_DAYS} days after its last change. To keep a View, open it and take a snapshot.`}
         </Typography>
 
         <TableCard
           columns={columns}
-          data={allViewsQuery.data || []}
+          data={tab === 'kept' ? kept : scratch}
           dataType="views"
           errorState={allViewsQuery.error}
-          gridColsStyle={gridColsStyle}
+          gridColsStyle={tab === 'kept' ? keptGridColsStyle : gridColsStyle}
           loadingState={allViewsQuery.isPending}
         />
       </div>
