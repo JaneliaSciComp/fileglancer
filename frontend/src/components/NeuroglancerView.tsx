@@ -1,12 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { IconType } from 'react-icons';
-import {
-  Link,
-  Navigate,
-  useLocation,
-  useNavigate,
-  useParams
-} from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 import { IconButton, Typography } from '@material-tailwind/react';
 import toast from 'react-hot-toast';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
@@ -22,7 +16,6 @@ import {
 
 import useVersionQuery from '@/queries/versionQuery';
 import { useViewStateByReadKey } from '@/queries/viewQueries';
-import type { ViewLayer } from '@/queries/viewQueries';
 import { useViewsContext } from '@/contexts/ViewsContext';
 import {
   useDefaultNeuroglancerBaseUrl,
@@ -31,12 +24,6 @@ import {
 import { useCanEditView } from '@/hooks/useCanEditView';
 import { useNeuroglancerViewer } from '@/hooks/useNeuroglancerViewer';
 import { useViewEditState } from '@/hooks/useViewEditState';
-import {
-  DRAFT_VIEW_PATH,
-  clearDraft,
-  loadDraft
-} from '@/hooks/useCreateViewFlow';
-import type { ViewDraft } from '@/hooks/useCreateViewFlow';
 import { constructNeuroglancerUrl } from '@/utils/neuroglancerUrl';
 import { downloadTextFile } from '@/utils';
 import { copyToClipboard } from '@/utils/copyText';
@@ -92,19 +79,12 @@ type PendingAction = {
   readonly message: string;
   /** Gets the saved state: the one just saved, or the last saved one. */
   readonly run: (state: NgState, readKey: string | undefined) => void;
-  /** The action can't run until the View is saved. */
-  readonly saveOnly?: boolean;
 };
 
 const LEAVE_MESSAGE =
   'This View has unsaved changes. Leaving this page discards them.';
 const EXPORT_MESSAGE =
   "This View has unsaved changes. Without saving, this uses the last saved version, which doesn't include them.";
-
-const DRAFT_EXPORT_MESSAGE =
-  "This View isn't saved yet. Without saving, this uses the View as first opened, without your changes.";
-const DRAFT_LINK_MESSAGE =
-  "This View isn't saved yet. Save it to get a link you can share.";
 
 const warnChangesLost = () =>
   toast.error('Neuroglancer reloaded, so unsaved changes may have been lost');
@@ -124,43 +104,14 @@ export default function NeuroglancerView() {
       icon.href = original;
     };
   }, []);
-  // /view/new shows an unsaved draft: opened in a new tab it comes from
-  // localStorage (?draft=id), otherwise from router state. Save creates it
-  // and moves to its real URL.
-  const isDraftRoute = `/view/${readKey}` === DRAFT_VIEW_PATH;
-  const location = useLocation();
-  const draftId = new URLSearchParams(location.search).get('draft');
-  const draft = useMemo(
-    () =>
-      (location.state as { draft?: ViewDraft } | null)?.draft ??
-      loadDraft(draftId),
-    [location.state, draftId]
-  );
-  const stateQuery = useViewStateByReadKey(isDraftRoute ? undefined : readKey);
-  // The rows Save will create, so the sidebar can group the draft's layers
-  // into datasets the way it does for saved ones.
-  const draftLayers = useMemo<ViewLayer[]>(
-    () =>
-      (draft?.layers ?? []).map(l => {
-        const ds = draft?.datasets.find(d => d.sharing_key === l.sharing_key);
-        return {
-          ...l,
-          data_link_id: null,
-          broken: false,
-          fsp_name: ds?.fsp_name ?? null,
-          path: ds?.path ?? null,
-          url_prefix: ds?.url_prefix ?? null
-        };
-      }),
-    [draft]
-  );
+  const stateQuery = useViewStateByReadKey(readKey);
   // The public read_key endpoint returns only ng_state. Ownership, name and
   // short_key come from the owner's own Views list (cached app-wide); a miss
   // means "not mine" and the title renders read-only.
-  const { createViewMutation, updateViewMutation } = useViewsContext();
+  const { updateViewMutation } = useViewsContext();
   const owned = useCanEditView(readKey);
   const ownedView = owned.view;
-  const canEdit = owned.canEdit || !!draft;
+  const canEdit = owned.canEdit;
   const baseUrl = useInternalNeuroglancerBaseUrl();
   // The new tab isn't framed, so it can honor the Internal/Public preference.
   const preferredBaseUrl = useDefaultNeuroglancerBaseUrl();
@@ -168,7 +119,7 @@ export default function NeuroglancerView() {
   const [iframe, setIframe] = useState<HTMLIFrameElement | null>(null);
   const bridge = useNeuroglancerViewer(iframe);
   const editState = useViewEditState(bridge, warnChangesLost);
-  const ngState = draft?.ng_state ?? stateQuery.data;
+  const ngState = stateQuery.data;
 
   // Set once from the first loaded state: later refetches (rename, Save)
   // must not reload Neuroglancer. Changes after load go through the bridge.
@@ -230,13 +181,11 @@ export default function NeuroglancerView() {
     null
   );
 
-  // A draft is unsaved by definition.
-  const dirty = editState.dirty || !!draft;
+  const dirty = editState.dirty;
   const canAddData = canEdit && bridge.status === 'ready';
-  const saving = updateViewMutation.isPending || createViewMutation.isPending;
+  const saving = updateViewMutation.isPending;
   useEffect(() => {
-    // A draft is often opened just for a look: let its tab close unprompted.
-    if (!dirty || !canEdit || draft) {
+    if (!dirty || !canEdit) {
       return;
     }
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -276,18 +225,15 @@ export default function NeuroglancerView() {
       window.removeEventListener('beforeunload', onBeforeUnload);
       document.removeEventListener('click', onLinkClick, true);
     };
-  }, [dirty, canEdit, draft, navigate]);
-
-  if (isDraftRoute && !draft) {
-    return <Navigate replace to="/ngviews" />;
-  }
+  }, [dirty, canEdit, navigate]);
 
   // Wait for the version too: mounting the iframe before it arrives would load
   // Neuroglancer once un-busted and again once the ?v= URL replaces it.
   if (
     !baseUrl ||
     versionQuery.isPending ||
-    (!draft && (stateQuery.isPending || awaitingFreshState))
+    stateQuery.isPending ||
+    awaitingFreshState
   ) {
     return (
       <div className="flex h-full w-full items-center justify-center">
@@ -305,33 +251,19 @@ export default function NeuroglancerView() {
     );
   }
 
-  const title =
-    ownedView?.name ||
-    draft?.name ||
-    (ngState.title as string) ||
-    'Untitled View';
+  const title = ownedView?.name || (ngState.title as string) || 'Untitled View';
   const externalUrl = constructNeuroglancerUrl(ngState, baseUrl);
 
   // Owner with unsaved edits: ask first. Otherwise run on the saved state.
-  const confirmUnsaved = (run: PendingAction['run'], needsLink = false) => {
+  const confirmUnsaved = (run: PendingAction['run']) => {
     if (canEdit && dirty) {
-      // A draft has no link until it is saved.
-      const saveOnly = !!draft && needsLink;
-      setPendingAction({
-        message: !draft
-          ? EXPORT_MESSAGE
-          : saveOnly
-            ? DRAFT_LINK_MESSAGE
-            : DRAFT_EXPORT_MESSAGE,
-        run,
-        saveOnly
-      });
+      setPendingAction({ message: EXPORT_MESSAGE, run });
     } else {
       run(ngState, readKey);
     }
   };
 
-  // Takes the key: after Save and continue on a draft, it is the new View's.
+  // Takes the key so a Save-and-continue copies the key it was saved under.
   const handleCopy = async (key: string | undefined) => {
     const shortLink = `${window.location.origin}/view/${key}`;
     const result = await copyToClipboard(shortLink);
@@ -354,36 +286,12 @@ export default function NeuroglancerView() {
     state: NgState;
     readKey: string | undefined;
   } | null> => {
-    if (!ownedView && !draft) {
+    if (!ownedView) {
       return null;
     }
     try {
       // Inside the try: throws if Neuroglancer is mid-reload.
       const sent = bridge.getState();
-      if (draft) {
-        const view = await createViewMutation.mutateAsync({
-          ...draft,
-          ng_state: sent
-        });
-        // Leave the draft URL first: a failure below must not re-create.
-        clearDraft(draftId);
-        navigate(`/view/${view.read_key}`, { replace: true });
-        // Create records only the draft's own layers. Datasets added from
-        // the sidebar are recorded the way a Save records them: an update
-        // rebuilds the layer rows from ng_state and adds unsupported sources.
-        if (editState.added.length > 0 || editState.pendingSources.length > 0) {
-          await updateViewMutation.mutateAsync({
-            short_key: view.short_key,
-            ng_state: sent,
-            ...(editState.pendingSources.length > 0 && {
-              unsupported_sharing_keys: editState.pendingSources
-            })
-          });
-        }
-        editState.markSaved(sent);
-        toast.success(`Created View "${draft.name}"`);
-        return { state: sent, readKey: view.read_key };
-      }
       await updateViewMutation.mutateAsync({
         short_key: ownedView!.short_key,
         ng_state: sent,
@@ -468,7 +376,6 @@ export default function NeuroglancerView() {
           {canEdit ? (
             <ViewSaveControls
               dirty={dirty}
-              draft={!!draft}
               onDiscard={editState.discard}
               onSave={() => void handleSave()}
               saving={saving}
@@ -498,7 +405,7 @@ export default function NeuroglancerView() {
               icon={HiOutlineShare}
               label="Copy link to share"
               onClick={() =>
-                confirmUnsaved((_state, key) => void handleCopy(key), true)
+                confirmUnsaved((_state, key) => void handleCopy(key))
               }
             />
             <ToolbarIconButton
@@ -581,7 +488,7 @@ export default function NeuroglancerView() {
                   onClose={() => setSidebarTab(null)}
                   onTabChange={setSidebarTab}
                   tab={sidebarTab}
-                  viewLayers={ownedView?.layers ?? draftLayers}
+                  viewLayers={ownedView?.layers ?? []}
                 />
               </Panel>
             </PanelGroup>
@@ -592,17 +499,12 @@ export default function NeuroglancerView() {
         <UnsavedChangesDialog
           message={pendingAction.message}
           onClose={() => setPendingAction(null)}
-          onContinue={
-            pendingAction.saveOnly
-              ? undefined
-              : () => {
-                  setPendingAction(null);
-                  pendingAction.run(ngState, readKey);
-                }
-          }
+          onContinue={() => {
+            setPendingAction(null);
+            pendingAction.run(ngState, readKey);
+          }}
           onSave={() => void saveThenRun(pendingAction)}
           saving={saving}
-          title={draft ? 'Unsaved View' : undefined}
         />
       ) : null}
       {relinkTarget ? (
