@@ -1200,3 +1200,16 @@ def test_plain_postgresql_url_loads_installed_driver():
     dialect = make_url("postgresql://u:p@host/db").get_dialect()
     assert dialect.driver == "psycopg"
     dialect.import_dbapi()
+
+
+def test_view_layers_excludes_view_snapshot_rows(db_session):
+    view = create_view(db_session, "alice", "v", {"layers": []},
+                       [{"layer_index": 0, "fsp_name": "fsp", "path": "a.zarr"}])
+    snap = ViewSnapshotDB(view_id=view.id, key="snapkey00001", name="s",
+                          ng_state={"layers": []}, created_at=datetime.now(UTC))
+    snap.layers.append(ViewLayerDB(view_id=view.id, layer_index=0,
+                                   fsp_name="fsp", path="a.zarr"))
+    db_session.add(snap); db_session.commit(); db_session.refresh(view)
+    assert len(view.layers) == 1 and view.layers[0].snapshot_id is None
+    assert [s.key for s in view.snapshots] == ["snapkey00001"]
+    assert snap.broken is False and view.state_version == 0
