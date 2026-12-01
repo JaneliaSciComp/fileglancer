@@ -1,7 +1,7 @@
 import tempfile
 import os
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta, UTC
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -1213,3 +1213,81 @@ def test_view_layers_excludes_view_snapshot_rows(db_session):
     assert len(view.layers) == 1 and view.layers[0].snapshot_id is None
     assert [s.key for s in view.snapshots] == ["snapkey00001"]
     assert snap.broken is False and view.state_version == 0
+
+
+def _aware(dt):
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _view_with_two_layers(db_session):
+    state = {"layers": [{"name": f"l{i}", "source": f"{PROXY}/K{i}/p{i}|zarr2:"} for i in range(2)]}
+    rows = [{"layer_index": i, "fsp_name": "f", "path": f"p{i}", "sharing_key": f"K{i}",
+             "url_prefix": f"p{i}"} for i in range(2)]
+    return create_view(db_session, "alice", "v", state, rows)
+
+
+def test_create_view_snapshot_copies_state_and_rows(db_session):
+    view = _view_with_two_layers(db_session)
+    snap = create_view_snapshot(db_session, view, "Figure 3")
+    assert snap.name == "Figure 3" and snap.ng_state == view.ng_state
+    assert len(snap.layers) == 2 and len(view.layers) == 2
+    assert {l.view_id for l in snap.layers} == {view.id}
+    assert snap.key not in (view.short_key, view.read_key, view.edit_key)
+
+
+def test_create_view_snapshot_from_snapshot_leaves_view_alone(db_session):
+    view = _view_with_two_layers(db_session)
+    first = create_view_snapshot(db_session, view, "one")
+    live_state, version, updated = dict(view.ng_state), view.state_version, view.updated_at
+    moved = {**first.ng_state, "layers": first.ng_state["layers"][:1], "position": [1, 2, 3], "title": "x"}
+    second = branch_view_snapshot(db_session, view, first, moved, "two", proxy_url=PROXY)
+    assert second.ng_state["position"] == [1, 2, 3] and "title" not in second.ng_state
+    assert len(second.layers) == 1 and len(first.layers) == 2      # removed layer dropped; source intact
+    assert "position" not in first.ng_state
+    assert (view.ng_state, view.state_version, view.updated_at) == (live_state, version, updated)
+    assert len(view.layers) == 2
+
+
+def test_create_view_with_snapshot_flag(db_session):
+    view = create_view(db_session, "alice", "v", {"layers": []}, [], snapshot_name="Created 2026-12-01")
+    assert [s.name for s in view.snapshots] == ["Created 2026-12-01"]
+
+
+def test_rename_only_update_keeps_state_version(db_session):
+    view = _view_with_two_layers(db_session)
+    update_view(db_session, view, name="renamed")
+    assert view.state_version == 0
+    update_view(db_session, view, ng_state={"layers": []})
+    assert view.state_version == 1
+
+
+def test_update_view_rejects_stale_version(db_session):
+    view = _view_with_two_layers(db_session)
+    update_view(db_session, view, ng_state={"layers": []})           # -> 1
+    with pytest.raises(StaleViewError):
+        update_view(db_session, view, ng_state={"layers": [], "x": 1},
+                    expected_state_version=0)
+    assert "x" not in view.ng_state and view.state_version == 1
+
+
+def test_remove_view_sources_bumps_state_version(db_session):
+    view = _view_with_two_layers(db_session)
+    assert remove_view_sources(db_session, view, [(view.layers[0].fsp_name, view.layers[0].path)])
+    assert view.state_version == 1
+
+
+def test_delete_last_view_snapshot_restarts_clock(db_session):
+    view = _view_with_two_layers(db_session)
+    snap = create_view_snapshot(db_session, view)
+    view.updated_at = datetime.now(UTC) - timedelta(days=90); db_session.commit()
+    delete_view_snapshot(db_session, snap)
+    assert datetime.now(UTC) - _aware(view.updated_at) < timedelta(minutes=1)
+
+
+def test_restore_view_snapshot_replaces_state_and_rows(db_session):
+    view = _view_with_two_layers(db_session)
+    snap = create_view_snapshot(db_session, view)
+    update_view(db_session, view, ng_state={"layers": []}, proxy_url=PROXY)
+    restore_view_snapshot(db_session, view, snap)
+    assert view.ng_state == snap.ng_state and len(view.layers) == 2
+    assert len(snap.layers) == 2 and view.state_version == 2
