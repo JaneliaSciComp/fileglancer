@@ -38,6 +38,24 @@ vi.mock('@/queries/viewQueries', async importOriginal => ({
   ...(await importOriginal<typeof import('@/queries/viewQueries')>()),
   useViewStateByReadKey
 }));
+const { adoptSpy } = vi.hoisted(() => ({ adoptSpy: vi.fn() }));
+vi.mock('@/hooks/useViewAutosave', async importOriginal => {
+  const actual =
+    await importOriginal<typeof import('@/hooks/useViewAutosave')>();
+  return {
+    ...actual,
+    useViewAutosave: (...args: Parameters<typeof actual.useViewAutosave>) => {
+      const result = actual.useViewAutosave(...args);
+      return {
+        ...result,
+        adoptVersion: (v: number) => {
+          adoptSpy(v);
+          result.adoptVersion(v);
+        }
+      };
+    }
+  };
+});
 vi.mock('@/queries/versionQuery', () => ({
   default: () => ({ data: { version: '9.9.9' }, isPending: false })
 }));
@@ -680,9 +698,61 @@ describe('NeuroglancerView', () => {
     await userEvent.click(screen.getByRole('button', { name: /sources/i }));
     await userEvent.click(screen.getByText('fake restore'));
     expect(setState).toHaveBeenCalledWith({ restored: true });
+    expect(adoptSpy).toHaveBeenCalledWith(7);
     expect((screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement).src).toBe(
       src
     );
+  });
+
+  describe('when the bridge is unavailable', () => {
+    beforeEach(() => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      bridgeRef.current!.bridge.status = 'unavailable';
+    });
+
+    it('lets the owner open the Snapshots tab, but not Add data or Sources', async () => {
+      renderViewer();
+      expect(screen.queryByRole('button', { name: 'Add data' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Snapshots' }));
+      expect(
+        screen.getByRole('complementary', { name: 'View data sidebar' })
+      ).toHaveAttribute('data-tab', 'snapshots');
+    });
+
+    it('Take snapshot creates one and opens the Snapshots tab', async () => {
+      createSnapshot.mockReset();
+      createSnapshot.mockResolvedValue({});
+      renderViewer();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Take snapshot' })
+      );
+      expect(createSnapshot).toHaveBeenCalledWith({
+        short_key: 'sk1',
+        name: expect.stringMatching(/^Snapshot \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+      });
+      expect(
+        await screen.findByRole('complementary', { name: 'View data sidebar' })
+      ).toHaveAttribute('data-tab', 'snapshots');
+    });
+
+    it('does not offer Snapshots to a non-owner', () => {
+      useViewsQuery.mockReturnValue({ data: [] });
+      renderViewer();
+      expect(screen.queryByRole('button', { name: 'Snapshots' })).toBeNull();
+    });
+
+    it('reloads the iframe on restore and adopts the version', async () => {
+      renderViewer();
+      const before = (screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement)
+        .src;
+      await userEvent.click(screen.getByRole('button', { name: 'Snapshots' }));
+      await userEvent.click(screen.getByText('fake restore'));
+      expect(adoptSpy).toHaveBeenCalledWith(7);
+      const after = (screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement)
+        .src;
+      expect(after).not.toBe(before);
+      expect(decodeURIComponent(after)).toContain('"restored":true');
+    });
   });
 
   it('pushes the relinked state into the viewer', async () => {
@@ -780,23 +850,6 @@ describe('NeuroglancerView', () => {
     );
     await userEvent.click(sources);
     expect(screen.queryByRole('complementary')).toBeNull();
-  });
-
-  it('Take snapshot creates one and opens the Snapshots tab', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    createSnapshot.mockReset();
-    createSnapshot.mockResolvedValue({});
-    renderViewer();
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Take snapshot' })
-    );
-    expect(createSnapshot).toHaveBeenCalledWith({
-      short_key: 'sk1',
-      name: expect.stringMatching(/^Snapshot \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
-    });
-    expect(
-      await screen.findByRole('complementary', { name: 'View data sidebar' })
-    ).toHaveAttribute('data-tab', 'snapshots');
   });
 
   it('toggling the sidebar keeps the same iframe', async () => {
