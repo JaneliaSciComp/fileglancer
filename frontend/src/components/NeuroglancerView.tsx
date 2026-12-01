@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router';
 import { IconButton, Typography } from '@material-tailwind/react';
 import toast from 'react-hot-toast';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
-import { PiDotsSixVerticalBold } from 'react-icons/pi';
+import { PiClockCounterClockwise, PiDotsSixVerticalBold } from 'react-icons/pi';
 import {
   HiCamera,
   HiOutlineShare,
@@ -352,12 +352,21 @@ export default function NeuroglancerView() {
         </div>
         <div className="flex shrink-0 items-center gap-4">
           <div className="flex items-center gap-1">
-            {canAddData && ownedView ? (
+            {/* Snapshots are made server-side, so they need no bridge. */}
+            {canEdit && ownedView ? (
               <ToolbarIconButton
                 disabled={stale || createViewSnapshotMutation.isPending}
                 icon={HiCamera}
                 label="Take snapshot"
                 onClick={() => void handleSnapshotView()}
+              />
+            ) : null}
+            {canEdit && ownedView ? (
+              <ToolbarIconButton
+                icon={PiClockCounterClockwise}
+                label="Snapshots"
+                onClick={() => toggleSidebar('snapshots')}
+                pressed={sidebarTab === 'snapshots'}
               />
             ) : null}
             {canAddData ? (
@@ -451,7 +460,7 @@ export default function NeuroglancerView() {
           src={iframeSrc ?? externalUrl}
           title="Neuroglancer viewer"
         />
-        {canAddData && ownedView && sidebarTab ? (
+        {canEdit && ownedView && sidebarTab ? (
           <div
             className={`absolute inset-0 ${resizing ? 'cursor-col-resize' : 'pointer-events-none'}`}
           >
