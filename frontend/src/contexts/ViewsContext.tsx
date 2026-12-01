@@ -6,7 +6,11 @@ import {
   useCreateViewMutation,
   useUpdateViewMutation,
   useDeleteViewMutation,
-  useRemoveViewSourcesMutation
+  useRemoveViewSourcesMutation,
+  useCreateViewSnapshotMutation,
+  useRenameViewSnapshotMutation,
+  useDeleteViewSnapshotMutation,
+  useRestoreViewSnapshotMutation
 } from '@/queries/viewQueries';
 
 type ViewsContextType = {
@@ -15,6 +19,12 @@ type ViewsContextType = {
   updateViewMutation: ReturnType<typeof useUpdateViewMutation>;
   deleteViewMutation: ReturnType<typeof useDeleteViewMutation>;
   removeViewSourcesMutation: ReturnType<typeof useRemoveViewSourcesMutation>;
+  createViewSnapshotMutation: ReturnType<typeof useCreateViewSnapshotMutation>;
+  renameViewSnapshotMutation: ReturnType<typeof useRenameViewSnapshotMutation>;
+  deleteViewSnapshotMutation: ReturnType<typeof useDeleteViewSnapshotMutation>;
+  restoreViewSnapshotMutation: ReturnType<
+    typeof useRestoreViewSnapshotMutation
+  >;
 };
 
 const ViewsContext = createContext<ViewsContextType | null>(null);
@@ -37,13 +47,21 @@ export const ViewsProvider = ({
   const updateViewMutation = useUpdateViewMutation();
   const deleteViewMutation = useDeleteViewMutation();
   const removeViewSourcesMutation = useRemoveViewSourcesMutation();
+  const createViewSnapshotMutation = useCreateViewSnapshotMutation();
+  const renameViewSnapshotMutation = useRenameViewSnapshotMutation();
+  const deleteViewSnapshotMutation = useDeleteViewSnapshotMutation();
+  const restoreViewSnapshotMutation = useRestoreViewSnapshotMutation();
 
   const value: ViewsContextType = {
     allViewsQuery,
     createViewMutation,
     updateViewMutation,
     deleteViewMutation,
-    removeViewSourcesMutation
+    removeViewSourcesMutation,
+    createViewSnapshotMutation,
+    renameViewSnapshotMutation,
+    deleteViewSnapshotMutation,
+    restoreViewSnapshotMutation
   };
 
   return (

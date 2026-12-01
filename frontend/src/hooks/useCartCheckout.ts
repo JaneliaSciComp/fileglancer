@@ -219,7 +219,15 @@ export function useCartCheckout() {
         useLegacyMultichannelApproach,
         disableNeuroglancerStateGeneration
       });
-      return createViewMutation.mutateAsync({ name, ng_state, layers });
+      const d = new Date();
+      const p = (n: number) => String(n).padStart(2, '0');
+      const snapshot_name = `Created ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      return createViewMutation.mutateAsync({
+        name,
+        ng_state,
+        layers,
+        snapshot_name
+      });
     },
     [
       resolveCartDatasets,
