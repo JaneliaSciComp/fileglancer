@@ -45,7 +45,7 @@ export default function PrecomputedPreview({
 
   const { addToCart } = useCartContext();
   const { neuroglancerButtonTarget } = usePreferencesContext();
-  const { startDraftView, dialog: createViewDialog } = useCreateViewFlow();
+  const { startScratchView, dialog: createViewDialog } = useCreateViewFlow();
   // ponytail: optional — component tests render without a router outlet.
   const outlet = useOutletContext<OutletContextType | null | undefined>();
 
@@ -85,7 +85,7 @@ export default function PrecomputedPreview({
             onOpenNeuroglancer={
               neuroglancerButtonTarget === 'views'
                 ? () =>
-                    startDraftView(
+                    startScratchView(
                       [{ fsp_name: fspName, path, label: datasetLabel }],
                       datasetLabel
                     )

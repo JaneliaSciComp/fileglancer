@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect } from 'react';
 import type { ReactNode } from 'react';
 
 import {
@@ -42,6 +42,12 @@ export const ViewsProvider = ({
 }: {
   readonly children: ReactNode;
 }) => {
+  // Drafts left in the browser by 4.3 and earlier; nothing reads them now.
+  useEffect(() => {
+    Object.keys(localStorage)
+      .filter(key => key.startsWith('fg-view-draft:'))
+      .forEach(key => localStorage.removeItem(key));
+  }, []);
   const allViewsQuery = useViewsQuery();
   const createViewMutation = useCreateViewMutation();
   const updateViewMutation = useUpdateViewMutation();

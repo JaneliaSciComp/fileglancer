@@ -12,11 +12,8 @@ const { useViewStateByReadKey } = vi.hoisted(() => ({
 }));
 const useViewsQuery = vi.hoisted(() => vi.fn(() => ({ data: [] as View[] })));
 const mutateAsync = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const createMutateAsync = vi.hoisted(() => vi.fn());
 const route = vi.hoisted(() => ({
-  readKey: 'rk1',
-  state: null as unknown,
-  search: ''
+  readKey: 'rk1'
 }));
 const { bridgeRef } = vi.hoisted(() => ({
   bridgeRef: {
@@ -37,8 +34,7 @@ vi.mock('@/queries/versionQuery', () => ({
 vi.mock('@/contexts/ViewsContext', () => ({
   useViewsContext: () => ({
     allViewsQuery: useViewsQuery(),
-    updateViewMutation: { mutateAsync },
-    createViewMutation: { mutateAsync: createMutateAsync }
+    updateViewMutation: { mutateAsync }
   })
 }));
 const ngBase = vi.hoisted(() => ({
@@ -51,10 +47,7 @@ vi.mock('@/hooks/useDefaultNeuroglancerBaseUrl', () => ({
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router', () => ({
   useParams: () => ({ readKey: route.readKey }),
-  useLocation: () => ({ state: route.state, search: route.search }),
   useNavigate: () => navigate,
-  Navigate: ({ to }: { to: string }) =>
-    createElement('div', { 'data-testid': 'redirect' }, to),
   Link: ({ to, children }: { to: string; children: ReactNode }) =>
     createElement('a', { href: to }, children)
 }));
@@ -189,183 +182,19 @@ describe('NeuroglancerView', () => {
     navigate.mockReset();
     downloadTextFile.mockReset();
     mutateAsync.mockResolvedValue(undefined);
-    createMutateAsync
-      .mockReset()
-      .mockResolvedValue({ short_key: 'sk-new', read_key: 'rk-new' });
     route.readKey = 'rk1';
-    route.state = null;
-    route.search = '';
-    localStorage.clear();
     bridgeRef.current = makeFakeBridge({ layers: [{ name: 'L0' }] });
   });
 
-  describe('draft at /view/new', () => {
-    const DRAFT = {
-      name: 'my.zarr',
-      ng_state: { layers: [{ name: 'L0' }] },
-      layers: [
-        { sharing_key: 'k1', layer_index: 0, channel: null, opts: null }
-      ],
-      datasets: [
-        {
-          url: 'u',
-          sharing_key: 'k1',
-          url_prefix: 'p',
-          fsp_name: 'f',
-          path: '/my.zarr',
-          label: 'my.zarr'
-        }
-      ]
-    };
-
-    function renderDraft() {
-      route.readKey = 'new';
-      route.state = { draft: DRAFT };
-      useViewStateByReadKey.mockReturnValue({
-        data: undefined,
-        isPending: true
-      });
-      return render(<NeuroglancerView />);
-    }
-
-    it('shows the draft unsaved, with its default name and no fetch', async () => {
-      renderDraft();
-      expect(screen.getByText('my.zarr')).toBeInTheDocument();
-      expect(useViewStateByReadKey).toHaveBeenCalledWith(undefined);
-      await findEnabledSave();
+  it('treats an old /view/new link as a View that does not exist', () => {
+    route.readKey = 'new';
+    useViewStateByReadKey.mockReturnValue({
+      data: null,
+      isPending: false,
+      isError: false
     });
-
-    it("names the draft's layers in the sidebar from its datasets", async () => {
-      renderDraft();
-      await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-      expect(
-        screen.getByRole('complementary', { name: 'View data sidebar' })
-      ).toHaveAttribute('data-sources', '/my.zarr');
-    });
-
-    it('Save creates the View from the live state and moves to its URL', async () => {
-      renderDraft();
-      await userEvent.click(await findEnabledSave());
-      expect(createMutateAsync).toHaveBeenCalledWith({
-        ...DRAFT,
-        ng_state: { layers: [{ name: 'L0' }] }
-      });
-      expect(mutateAsync).not.toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledWith('/view/rk-new', { replace: true });
-    });
-
-    it('records data added before the first Save with a follow-up update', async () => {
-      renderDraft();
-      await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-      await userEvent.click(screen.getByRole('button', { name: 'fake add' }));
-      await userEvent.click(
-        screen.getByRole('button', { name: 'fake add unsupported' })
-      );
-      await userEvent.click(await findEnabledSave());
-      const live = { layers: [{ name: 'L0' }, { name: 'added' }] };
-      expect(createMutateAsync).toHaveBeenCalledWith({
-        ...DRAFT,
-        ng_state: live
-      });
-      expect(mutateAsync).toHaveBeenCalledWith({
-        short_key: 'sk-new',
-        ng_state: live,
-        unsupported_sharing_keys: ['plainKey']
-      });
-      expect(toast.success).toHaveBeenCalledWith('Created View "my.zarr"');
-    });
-
-    it('keeps the created View dirty when the follow-up update fails', async () => {
-      mutateAsync.mockRejectedValueOnce(new Error('Server error'));
-      renderDraft();
-      await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-      await userEvent.click(screen.getByRole('button', { name: 'fake add' }));
-      await userEvent.click(await findEnabledSave());
-      expect(navigate).toHaveBeenCalledWith('/view/rk-new', { replace: true });
-      expect(toast.error).toHaveBeenCalledWith('Server error');
-      expect(toast.success).not.toHaveBeenCalledWith('Created View "my.zarr"');
-    });
-
-    it('leaves without asking and offers no Discard', async () => {
-      renderDraft();
-      await findEnabledSave();
-      expect(screen.getByText('Save to access View later')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
-      const leave = new Event('beforeunload', { cancelable: true });
-      window.dispatchEvent(leave);
-      expect(leave.defaultPrevented).toBe(false);
-      await userEvent.click(screen.getByRole('link', { name: /^views$/i }));
-      expect(screen.queryByText(/leaving this page discards them/i)).toBeNull();
-    });
-
-    it('Download JSON asks first; Save and continue creates then downloads', async () => {
-      renderDraft();
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Download JSON' })
-      );
-      expect(screen.getByText('Unsaved View')).toBeInTheDocument();
-      expect(
-        screen.getByRole('button', { name: 'Continue without saving' })
-      ).toBeInTheDocument();
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Save and continue' })
-      );
-      expect(createMutateAsync).toHaveBeenCalled();
-      expect(downloadTextFile).toHaveBeenCalledWith(
-        JSON.stringify({ layers: [{ name: 'L0' }] }, null, 2),
-        'my.zarr.json'
-      );
-    });
-
-    it('Copy link requires a save and copies the created View link', async () => {
-      const user = userEvent.setup();
-      renderDraft();
-      await user.click(
-        screen.getByRole('button', { name: 'Copy link to share' })
-      );
-      expect(
-        screen.getByText(/save it to get a link you can share/i)
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByRole('button', { name: 'Continue without saving' })
-      ).toBeNull();
-      await user.click(
-        screen.getByRole('button', { name: 'Save and continue' })
-      );
-      await waitFor(() =>
-        expect(copyToClipboard).toHaveBeenCalledWith(
-          `${window.location.origin}/view/rk-new`
-        )
-      );
-    });
-
-    it('loads a new-tab draft from localStorage via ?draft=id and clears it on Save', async () => {
-      route.readKey = 'new';
-      route.search = '?draft=d1';
-      localStorage.setItem(
-        'fg-view-draft:d1',
-        JSON.stringify({ draft: DRAFT, storedAt: Date.now() })
-      );
-      useViewStateByReadKey.mockReturnValue({
-        data: undefined,
-        isPending: true
-      });
-      render(<NeuroglancerView />);
-      expect(screen.getByText('my.zarr')).toBeInTheDocument();
-      await userEvent.click(await findEnabledSave());
-      await waitFor(() => expect(createMutateAsync).toHaveBeenCalled());
-      expect(localStorage.getItem('fg-view-draft:d1')).toBeNull();
-    });
-
-    it('redirects to the Views list when there is no draft (e.g. a reload)', () => {
-      route.readKey = 'new';
-      useViewStateByReadKey.mockReturnValue({
-        data: undefined,
-        isPending: true
-      });
-      render(<NeuroglancerView />);
-      expect(screen.getByTestId('redirect')).toHaveTextContent('/ngviews');
-    });
+    render(<NeuroglancerView />);
+    expect(screen.getByText(/not found/i)).toBeInTheDocument();
   });
 
   it('shows a loading state while pending', () => {

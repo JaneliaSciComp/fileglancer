@@ -211,8 +211,11 @@ export function useCartCheckout() {
     async (
       rawDatasets: CartItem[],
       name: string,
-      urlPrefixes?: UrlPrefixes
+      urlPrefixes?: UrlPrefixes,
+      // snapshot: false makes a scratch View, with no initial snapshot.
+      options: { snapshot?: boolean } = {}
     ): Promise<View> => {
+      const { snapshot = true } = options;
       const resolved = await resolveCartDatasets(rawDatasets, urlPrefixes);
       const { ng_state, layers } = await buildViewState(resolved, {
         disableHeuristicalLayerTypeDetection,
@@ -226,7 +229,7 @@ export function useCartCheckout() {
         name,
         ng_state,
         layers,
-        snapshot_name
+        ...(snapshot && { snapshot_name })
       });
     },
     [

@@ -101,6 +101,19 @@ describe('useCartCheckout', () => {
     );
   });
 
+  it('sends no snapshot_name for a scratch View (snapshot: false)', async () => {
+    const { result } = renderHook(() => useCartCheckout(), { wrapper });
+    await result.current.checkout(
+      [{ fsp_name: 'f', path: '/a', label: 'A' }],
+      'My View',
+      undefined,
+      { snapshot: false }
+    );
+    expect(createViewAsync.mock.lastCall![0]).not.toHaveProperty(
+      'snapshot_name'
+    );
+  });
+
   it('drops the base entry when a channel entry exists for the same dataset', async () => {
     const { result } = renderHook(() => useCartCheckout(), { wrapper });
     await result.current.checkout(
