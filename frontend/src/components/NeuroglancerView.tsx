@@ -31,7 +31,7 @@ import { useNeuroglancerViewer } from '@/hooks/useNeuroglancerViewer';
 import { useViewEditState } from '@/hooks/useViewEditState';
 import { useViewAutosave } from '@/hooks/useViewAutosave';
 import { constructNeuroglancerUrl } from '@/utils/neuroglancerUrl';
-import { downloadTextFile } from '@/utils';
+import { downloadTextFile, errorText } from '@/utils';
 import { copyToClipboard } from '@/utils/copyText';
 import FgButton from '@/components/designSystem/atoms/FgButton';
 import FgIcon from '@/components/designSystem/atoms/FgIcon';
@@ -43,6 +43,7 @@ import InlineNameEditor from '@/components/ui/widgets/InlineNameEditor';
 import RelinkDialog from '@/components/ui/Dialogs/RelinkDialog';
 import type { RelinkTarget } from '@/components/ui/Dialogs/RelinkDialog';
 import ViewBrokenBanner from '@/components/ui/Views/ViewBrokenBanner';
+import ViewSnapshotBanner from '@/components/ui/Views/ViewSnapshotBanner';
 import ViewStatusControls from '@/components/ui/Views/ViewStatusControls';
 import ViewerSidebar from '@/components/ui/Views/ViewerSidebar';
 import type { SidebarTab } from '@/components/ui/Views/ViewerSidebar';
@@ -86,14 +87,23 @@ const SIDEBAR_MIN_WIDTH_PX = 300;
 const STALE_MESSAGE =
   'This View changed elsewhere. Reload to see the latest version.';
 
-const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
+const VIEW_NOT_FOUND =
+  "This View doesn't exist. It may have been deleted, or it was a scratch View that expired.";
+const SNAPSHOT_NOT_FOUND =
+  "This snapshot doesn't exist. It may have been deleted.";
 
 const warnChangesLost = () =>
   toast.error('Neuroglancer reloaded, so unsaved changes may have been lost');
 
-export default function NeuroglancerView() {
-  const { readKey } = useParams();
+export default function NeuroglancerView({
+  snapshot = false
+}: {
+  readonly snapshot?: boolean;
+}) {
+  const params = useParams();
+  // A snapshot page is read-only for everyone: it never gets `ownedView`, so
+  // autosave, the sidebar and the status controls stay off.
+  const readKey = snapshot ? params.snapshotKey : params.readKey;
   // A filled-in favicon tells View tabs apart from other Fileglancer tabs.
   useEffect(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
@@ -112,7 +122,15 @@ export default function NeuroglancerView() {
   // means "not mine" and the title renders read-only.
   const { allViewsQuery, updateViewMutation, createViewSnapshotMutation } =
     useViewsContext();
-  const owned = useCanEditView(readKey);
+  const owned = useCanEditView(snapshot ? undefined : readKey);
+  const snapshotOwner = snapshot
+    ? allViewsQuery.data
+        ?.map(view => ({
+          view,
+          snapshot: view.snapshots.find(s => s.key === readKey)
+        }))
+        .find(o => o.snapshot)
+    : undefined;
   const ownedView = owned.view;
   const canEdit = owned.canEdit;
   const baseUrl = useInternalNeuroglancerBaseUrl();
@@ -201,9 +219,15 @@ export default function NeuroglancerView() {
 
   // A failed background refetch keeps the cached state (and any unsaved edits).
   if (!ngState) {
+    // Only a 404 means it's gone; a server or network error may pass.
+    const notFound = snapshot ? SNAPSHOT_NOT_FOUND : VIEW_NOT_FOUND;
     return (
       <div className="flex h-full w-full items-center justify-center">
-        <Typography className="text-foreground">View not found</Typography>
+        <Typography className="text-foreground">
+          {stateQuery.error
+            ? `Couldn't load this ${snapshot ? 'snapshot' : 'View'}: ${errorText(stateQuery.error)}. Try reloading the page.`
+            : notFound}
+        </Typography>
       </div>
     );
   }
@@ -226,12 +250,37 @@ export default function NeuroglancerView() {
   };
 
   const handleCopy = async () => {
-    const shortLink = `${window.location.origin}/view/${readKey}`;
-    const result = await copyToClipboard(shortLink);
+    const shortLink = `${window.location.origin}/${snapshot ? 'snapshot' : 'view'}/${readKey}`;
+    const copying = copyToClipboard(shortLink);
+    storePending();
+    const result = await copying;
     if (result.success) {
-      toast.success('View link copied');
+      toast.success(snapshot ? 'Snapshot link copied' : 'View link copied');
     } else {
       toast.error(`Failed to copy: ${result.error}`);
+    }
+  };
+
+  /** Snapshots the live View, then shows the list it joined. */
+  const handleSnapshotView = async () => {
+    if (!ownedView) {
+      return;
+    }
+    try {
+      await autosave.flush();
+    } catch (error) {
+      toast.error(`Couldn't save: ${errorText(error)}`);
+      return;
+    }
+    try {
+      await createViewSnapshotMutation.mutateAsync({
+        short_key: ownedView.short_key,
+        name: defaultSnapshotName()
+      });
+      toast.success('Snapshot taken');
+      setSidebarTab('snapshots');
+    } catch (error) {
+      toast.error(`Couldn't take snapshot: ${errorText(error)}`);
     }
   };
 
@@ -274,29 +323,6 @@ export default function NeuroglancerView() {
       setIframeSrc(
         bustCache(constructNeuroglancerUrl(restored.ng_state, baseUrl))
       );
-    }
-  };
-
-  /** Snapshots the live View, then shows the list it joined. */
-  const handleSnapshotView = async () => {
-    if (!ownedView) {
-      return;
-    }
-    try {
-      await autosave.flush();
-    } catch (error) {
-      toast.error(`Couldn't save: ${errorText(error)}`);
-      return;
-    }
-    try {
-      await createViewSnapshotMutation.mutateAsync({
-        short_key: ownedView.short_key,
-        name: defaultSnapshotName()
-      });
-      toast.success('Snapshot taken');
-      setSidebarTab('snapshots');
-    } catch (error) {
-      toast.error(`Couldn't take snapshot: ${errorText(error)}`);
     }
   };
 
@@ -437,6 +463,16 @@ export default function NeuroglancerView() {
             Reload
           </FgButton>
         </div>
+      ) : null}
+      {snapshot ? (
+        <ViewSnapshotBanner
+          owned={
+            snapshotOwner?.snapshot
+              ? { view: snapshotOwner.view, snapshot: snapshotOwner.snapshot }
+              : undefined
+          }
+          title={title}
+        />
       ) : null}
       {canEdit && ownedView ? (
         <ViewBrokenBanner
