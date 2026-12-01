@@ -164,15 +164,48 @@ class ViewDB(Base):
     ng_state = Column(JSON, nullable=False)
     sharing_mode = Column(String, nullable=False, server_default='read')
     owner = Column(String, nullable=False, index=True)
+    state_version = Column(Integer, nullable=False, server_default='0')
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
     updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
+    # Live layers only; each ViewSnapshotDB owns its own copies (snapshot_id set).
     layers = relationship(
         'ViewLayerDB',
+        primaryjoin='and_(ViewDB.id == ViewLayerDB.view_id, ViewLayerDB.snapshot_id.is_(None))',
         back_populates='view',
         cascade='all, delete-orphan',
         order_by='ViewLayerDB.layer_index',
     )
+    snapshots = relationship(
+        'ViewSnapshotDB',
+        back_populates='view',
+        cascade='all, delete-orphan',
+        order_by='ViewSnapshotDB.created_at.desc()',
+    )
+
+
+class ViewSnapshotDB(Base):
+    """A saved point-in-time copy of a View's state and layer rows."""
+    __tablename__ = 'view_snapshots'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    view_id = Column(Integer, ForeignKey('views.id'), nullable=False, index=True)
+    key = Column(String, nullable=False, unique=True, index=True)
+    name = Column(String, nullable=False)
+    ng_state = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
+
+    view = relationship('ViewDB', back_populates='snapshots')
+    layers = relationship(
+        'ViewLayerDB',
+        back_populates='snapshot',
+        cascade='all, delete-orphan',
+        order_by='ViewLayerDB.layer_index',
+    )
+
+    @property
+    def broken(self) -> bool:
+        return any(layer.broken for layer in self.layers)
 
 
 class ViewLayerDB(Base):
@@ -181,6 +214,7 @@ class ViewLayerDB(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     view_id = Column(Integer, ForeignKey('views.id'), nullable=False, index=True)
+    snapshot_id = Column(Integer, ForeignKey('view_snapshots.id'), nullable=True, index=True)
     data_link_id = Column(Integer, ForeignKey('proxied_paths.id'), nullable=True, index=True)
     layer_index = Column(Integer, nullable=False)
     channel = Column(String, nullable=True)
@@ -195,7 +229,12 @@ class ViewLayerDB(Base):
     url_prefix = Column(String, nullable=True)
     broken = Column(Boolean, nullable=False, server_default=sa_false())
 
-    view = relationship('ViewDB', back_populates='layers')
+    view = relationship(
+        'ViewDB',
+        primaryjoin='ViewDB.id == ViewLayerDB.view_id',
+        back_populates='layers',
+    )
+    snapshot = relationship('ViewSnapshotDB', back_populates='layers')
 
 
 class TicketDB(Base):
