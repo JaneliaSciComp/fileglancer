@@ -93,7 +93,11 @@ describe('useCartCheckout', () => {
       expect.objectContaining({ fsp_name: 'f', path: '/b' })
     );
     expect(createViewAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'My View', ng_state: { layers: [] } })
+      expect.objectContaining({
+        name: 'My View',
+        ng_state: { layers: [] },
+        snapshot_name: expect.stringMatching(/^Created \d{4}-\d{2}-\d{2}$/)
+      })
     );
   });
 

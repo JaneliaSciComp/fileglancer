@@ -3,6 +3,7 @@ import {
   useQuery,
   useMutation,
   useQueryClient,
+  QueryClient,
   UseQueryResult,
   UseMutationResult
 } from '@tanstack/react-query';
@@ -49,6 +50,13 @@ export function toastRelinked(views: ViewSummary[]): void {
   );
 }
 
+export type ViewSnapshot = {
+  key: string;
+  name: string;
+  created_at: string;
+  broken: boolean;
+};
+
 export type View = {
   short_key: string;
   read_key: string;
@@ -59,7 +67,38 @@ export type View = {
   created_at: string;
   updated_at: string;
   layers: ViewLayer[];
+  snapshots: ViewSnapshot[];
+  state_version: number;
 };
+
+export const SCRATCH_VIEW_MAX_AGE_DAYS = 30;
+
+/** A scratch View has no snapshots, so the server purges it after a while. */
+export function isScratchView(view: Pick<View, 'snapshots'>): boolean {
+  return view.snapshots.length === 0;
+}
+
+export function scratchExpiry(view: Pick<View, 'updated_at'>): Date {
+  // The server sends UTC with no zone, which Date would read as local time.
+  const iso = view.updated_at;
+  const d = new Date(/Z$|[+-]\d{2}:\d{2}$/.test(iso) ? iso : iso + 'Z');
+  d.setUTCDate(d.getUTCDate() + SCRATCH_VIEW_MAX_AGE_DAYS);
+  return d;
+}
+
+/** 'Snapshot YYYY-MM-DD HH:MM' in local time. */
+export function defaultSnapshotName(now: Date = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `Snapshot ${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}:${p(now.getMinutes())}`;
+}
+
+/** Thrown when an update carried a stale state_version (HTTP 409). */
+export class StaleViewError extends Error {
+  constructor() {
+    super('View changed elsewhere');
+    this.name = 'StaleViewError';
+  }
+}
 
 export type ViewLayerInput = {
   sharing_key: string | null;
@@ -73,6 +112,7 @@ export type ViewCreateRequest = {
   ng_state: Record<string, unknown>;
   sharing_mode?: 'private' | 'read';
   layers: ViewLayerInput[];
+  snapshot_name?: string;
 };
 
 export type ViewUpdateRequest = {
@@ -80,6 +120,7 @@ export type ViewUpdateRequest = {
   ng_state?: Record<string, unknown>;
   unsupported_sharing_keys?: string[];
   removed_unsupported_sharing_keys?: string[];
+  state_version?: number;
 };
 
 /**
@@ -358,8 +399,15 @@ export function useUpdateViewMutation(): UseMutationResult<
       ...body
     }: { short_key: string } & ViewUpdateRequest) => {
       const url = buildUrl('/api/neuroglancer/views/', short_key, null);
-      const view = await sendRequestAndThrowForNotOk(url, 'PUT', body);
-      return view as View;
+      const response = await sendFetchRequest(url, 'PUT', body);
+      const data = await getResponseJsonOrError(response);
+      if (response.status === 409) {
+        throw new StaleViewError();
+      }
+      if (!response.ok) {
+        throwResponseNotOkError(response, data);
+      }
+      return data as View;
     },
     onSuccess: (view, variables) => {
       // Show the saved rows now: the viewer's Sources tab maps layers to
@@ -379,15 +427,12 @@ export function useUpdateViewMutation(): UseMutationResult<
       queryClient.invalidateQueries({
         queryKey: viewQueryKeys.forDatasetAll()
       });
-      // A name-only rename must not touch the state query: the embedded
-      // viewer's active viewQueryKeys.state(readKey) query would refetch,
-      // changing the iframe src and reloading Neuroglancer (losing the
-      // user's camera/layers). Only ng_state changes warrant that refetch.
-      if (variables.ng_state !== undefined) {
-        queryClient.invalidateQueries({
-          queryKey: viewQueryKeys.state(view.read_key)
-        });
-      }
+      // Set, don't refetch: under autosave a refetch is wasted work, and
+      // unchanged data keeps the embedded viewer's iframe src stable.
+      queryClient.setQueryData(
+        viewQueryKeys.state(view.read_key),
+        view.ng_state
+      );
     }
   });
 }
@@ -443,5 +488,87 @@ export function useRemoveViewSourcesMutation(): UseMutationResult<
         queryKey: viewQueryKeys.all
       });
     }
+  });
+}
+
+function invalidateViewLists(queryClient: QueryClient) {
+  for (const queryKey of [
+    viewQueryKeys.list(),
+    viewQueryKeys.forDataLinkAll(),
+    viewQueryKeys.forDatasetAll()
+  ]) {
+    queryClient.invalidateQueries({ queryKey });
+  }
+}
+
+function snapshotsUrl(shortKey: string, key?: string): string {
+  const base = buildUrl('/api/neuroglancer/views/', shortKey, null);
+  return `${base}/snapshots${key ? `/${key}` : ''}`;
+}
+
+export function useCreateViewSnapshotMutation(): UseMutationResult<
+  ViewSnapshot,
+  Error,
+  {
+    short_key: string;
+    name: string;
+    ng_state?: Record<string, unknown>;
+    source_key?: string;
+  }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ short_key, ...body }) =>
+      (await sendRequestAndThrowForNotOk(
+        snapshotsUrl(short_key),
+        'POST',
+        body
+      )) as ViewSnapshot,
+    onSuccess: () => invalidateViewLists(queryClient)
+  });
+}
+
+export function useRenameViewSnapshotMutation(): UseMutationResult<
+  ViewSnapshot,
+  Error,
+  { short_key: string; key: string; name: string }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ short_key, key, name }) =>
+      (await sendRequestAndThrowForNotOk(snapshotsUrl(short_key, key), 'PUT', {
+        name
+      })) as ViewSnapshot,
+    onSuccess: () => invalidateViewLists(queryClient)
+  });
+}
+
+export function useDeleteViewSnapshotMutation(): UseMutationResult<
+  void,
+  Error,
+  { short_key: string; key: string }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ short_key, key }) => {
+      await sendRequestAndThrowForNotOk(snapshotsUrl(short_key, key), 'DELETE');
+    },
+    onSuccess: () => invalidateViewLists(queryClient)
+  });
+}
+
+export function useRestoreViewSnapshotMutation(): UseMutationResult<
+  View,
+  Error,
+  { short_key: string; key: string }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ short_key, key }) =>
+      (await sendRequestAndThrowForNotOk(
+        snapshotsUrl(short_key, key) + '/restore',
+        'POST'
+      )) as View,
+    onSuccess: () => invalidateViewLists(queryClient)
   });
 }
