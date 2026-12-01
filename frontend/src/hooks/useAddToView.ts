@@ -131,7 +131,7 @@ export function useAddToView(
         ? ` ${unsupportedKeys.length} can't display in Neuroglancer and will be listed as ${unsupportedKeys.length === 1 ? 'a source' : 'sources'} only.`
         : '';
       toast.success(
-        `Added ${count} ${noun}${count === 1 ? '' : 's'}. Save to keep ${count === 1 ? 'it' : 'them'}.${skipped}`
+        `Added ${count} ${noun}${count === 1 ? '' : 's'}.${skipped}`
       );
     },
     [
