@@ -19,11 +19,14 @@ const { useViewStateByReadKey } = vi.hoisted(() => ({
 }));
 const useViewsQuery = vi.hoisted(() => vi.fn(() => ({ data: [] as View[] })));
 const mutateAsync = vi.hoisted(() => vi.fn());
-const createSnapshot = vi.hoisted(() => vi.fn());
 const viewsRefetch = vi.hoisted(() => vi.fn());
 const route = vi.hoisted(() => ({
-  readKey: 'rk1'
+  readKey: 'rk1',
+  snapshotKey: 'snapkey1'
 }));
+const navigate = vi.hoisted(() => vi.fn());
+const createSnapshot = vi.hoisted(() => vi.fn());
+const restoreSnapshot = vi.hoisted(() => vi.fn());
 const { bridgeRef } = vi.hoisted(() => ({
   bridgeRef: {
     current: null as null | ReturnType<
@@ -63,7 +66,8 @@ vi.mock('@/contexts/ViewsContext', () => ({
   useViewsContext: () => ({
     allViewsQuery: { ...useViewsQuery(), refetch: viewsRefetch },
     updateViewMutation: { mutateAsync },
-    createViewSnapshotMutation: { mutateAsync: createSnapshot }
+    createViewSnapshotMutation: { mutateAsync: createSnapshot },
+    restoreViewSnapshotMutation: { mutateAsync: restoreSnapshot }
   })
 }));
 const ngBase = vi.hoisted(() => ({
@@ -74,7 +78,11 @@ vi.mock('@/hooks/useDefaultNeuroglancerBaseUrl', () => ({
   useDefaultNeuroglancerBaseUrl: () => 'https://ng-preferred.example/'
 }));
 vi.mock('react-router', () => ({
-  useParams: () => ({ readKey: route.readKey }),
+  useParams: () => ({
+    readKey: route.readKey,
+    snapshotKey: route.snapshotKey
+  }),
+  useNavigate: () => navigate,
   Link: ({ to, children }: { to: string; children: ReactNode }) =>
     createElement('a', { href: to }, children)
 }));
@@ -240,17 +248,6 @@ describe('NeuroglancerView', () => {
     bridgeRef.current = makeFakeBridge({ layers: [{ name: 'L0' }] });
   });
 
-  it('treats an old /view/new link as a View that does not exist', () => {
-    route.readKey = 'new';
-    useViewStateByReadKey.mockReturnValue({
-      data: null,
-      isPending: false,
-      isError: false
-    });
-    render(<NeuroglancerView />);
-    expect(screen.getByText(/not found/i)).toBeInTheDocument();
-  });
-
   it('shows a loading state while pending', () => {
     useViewStateByReadKey.mockReturnValue({
       data: undefined,
@@ -261,6 +258,22 @@ describe('NeuroglancerView', () => {
     expect(screen.getByText(/loading/i)).toBeInTheDocument();
   });
 
+  it('says the load failed, not that the View is gone, on a server error', () => {
+    useViewStateByReadKey.mockReturnValue({
+      data: undefined,
+      isPending: false,
+      isError: true,
+      error: new Error('500 Internal Server Error')
+    });
+    render(<NeuroglancerView />);
+    expect(
+      screen.getByText(
+        "Couldn't load this View: 500 Internal Server Error. Try reloading the page."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/doesn't exist/)).toBeNull();
+  });
+
   it('shows "not found" when the key resolves to null', () => {
     useViewStateByReadKey.mockReturnValue({
       data: null,
@@ -268,7 +281,107 @@ describe('NeuroglancerView', () => {
       isError: false
     });
     render(<NeuroglancerView />);
-    expect(screen.getByText(/view not found/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "This View doesn't exist. It may have been deleted, or it was a scratch View that expired."
+      )
+    ).toBeInTheDocument();
+  });
+
+  describe('snapshot page', () => {
+    const SNAP = {
+      key: 'snapkey1',
+      name: 'Fig 3',
+      created_at: '',
+      broken: false
+    };
+    const OWNED_SNAP = { ...OWNED, name: 'Cortex', snapshots: [SNAP] } as View;
+    const moved = { layers: [{ name: 'L0' }], layout: '3d' };
+
+    function renderSnapshot(title = 'Cortex – Fig 3') {
+      useViewStateByReadKey.mockReturnValue({
+        data: { title, layers: [{ name: 'L0' }] },
+        isPending: false,
+        isError: false
+      });
+      return render(<NeuroglancerView snapshot />);
+    }
+
+    beforeEach(() => {
+      createSnapshot.mockReset();
+      createSnapshot.mockResolvedValue({ ...SNAP, key: 'newkey' });
+      restoreSnapshot.mockReset();
+      restoreSnapshot.mockResolvedValue(OWNED_SNAP);
+      navigate.mockReset();
+    });
+
+    it('is read-only for a non-owner and hides the View link', () => {
+      renderSnapshot();
+      expect(screen.getByText('Snapshot: Cortex – Fig 3')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('link', { name: /open live view/i })
+      ).toBeNull();
+      expect(screen.queryByText(/saved|saving/i)).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: /take snapshot/i })
+      ).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Snapshots' })).toBeNull();
+    });
+
+    it('copies the snapshot link', async () => {
+      renderSnapshot();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Copy link to share' })
+      );
+      expect(copyToClipboard).toHaveBeenCalledWith(
+        `${window.location.origin}/snapshot/snapkey1`
+      );
+    });
+
+    it('shows the owner both names and a link to the live View', () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED_SNAP] });
+      renderSnapshot();
+      expect(
+        screen.getByText("Snapshot 'Fig 3' of Cortex")
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('link', { name: 'Open live View' })
+      ).toHaveAttribute('href', '/view/rk1');
+      expect(
+        screen.queryByRole('button', { name: /restore|take snapshot/i })
+      ).toBeNull();
+      expect(screen.queryByLabelText('View data sidebar')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Snapshots' })).toBeNull();
+    });
+
+    it('never writes an owner edit', async () => {
+      vi.useFakeTimers();
+      try {
+        useViewsQuery.mockReturnValue({ data: [OWNED_SNAP] });
+        renderSnapshot();
+        edit(moved);
+        tick(2000);
+        await settle();
+        expect(mutateAsync).not.toHaveBeenCalled();
+        expect(createSnapshot).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows the snapshot message for an unknown key', () => {
+      useViewStateByReadKey.mockReturnValue({
+        data: null,
+        isPending: false,
+        isError: false
+      });
+      render(<NeuroglancerView snapshot />);
+      expect(
+        screen.getByText(
+          "This snapshot doesn't exist. It may have been deleted."
+        )
+      ).toBeInTheDocument();
+    });
   });
 
   it('iframes Neuroglancer with the inline state and shows the export actions', () => {
