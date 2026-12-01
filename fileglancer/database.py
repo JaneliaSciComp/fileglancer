@@ -28,6 +28,7 @@ VIEW_KEY_LENGTH = 12
 
 # Global flag to track if migrations have been run
 _migrations_run = False
+_migrations_ok = False
 
 # Engine cache - maintain multiple engines for different database URLs
 _engine_cache = {}
@@ -431,13 +432,14 @@ class ApiTokenDB(Base):
     last_used_at = Column(DateTime, nullable=True)
 
 
-def run_alembic_upgrade(db_url):
-    """Run Alembic migrations to upgrade database to latest version"""
-    global _migrations_run
+def run_alembic_upgrade(db_url) -> bool:
+    """Run Alembic migrations to upgrade database to latest version.
+    Returns whether the upgrade succeeded; False after a create_all fallback."""
+    global _migrations_run, _migrations_ok
 
     if _migrations_run:
         logger.debug("Migrations already run, skipping")
-        return
+        return _migrations_ok
 
     try:
         from alembic.config import Config
@@ -475,6 +477,7 @@ def run_alembic_upgrade(db_url):
 
             command.upgrade(alembic_cfg, "head")
             logger.info("Alembic migrations completed successfully")
+            _migrations_ok = True
         else:
             logger.warning("Alembic configuration not found, falling back to create_all")
             engine = _get_engine(db_url)
@@ -485,13 +488,16 @@ def run_alembic_upgrade(db_url):
         Base.metadata.create_all(engine)
     finally:
         _migrations_run = True
+    return _migrations_ok
 
 
-def initialize_database(db_url):
-    """Initialize database by running migrations. Should be called once at startup."""
+def initialize_database(db_url) -> bool:
+    """Initialize database by running migrations. Should be called once at startup.
+    Returns whether the schema upgrade succeeded."""
     logger.debug(f"Initializing database: {make_url(db_url).render_as_string(hide_password=True)}")
-    run_alembic_upgrade(db_url)
+    upgraded = run_alembic_upgrade(db_url)
     logger.debug("Database initialization completed")
+    return upgraded
 
 
 def _get_engine(db_url):

@@ -21,6 +21,7 @@ import {
   useRenameViewSnapshotMutation,
   useDeleteViewSnapshotMutation,
   useRestoreViewSnapshotMutation,
+  useRemoveViewSourcesMutation,
   StaleViewError,
   isScratchView,
   scratchExpiry,
@@ -120,6 +121,9 @@ describe('viewQueries', () => {
       expect(invalidateQueries).toHaveBeenCalledWith({
         queryKey: viewQueryKeys.forDataLinkAll()
       });
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: viewQueryKeys.forDatasetAll()
+      });
       expect(invalidateQueries).not.toHaveBeenCalledWith({
         queryKey: viewQueryKeys.state('r1')
       });
@@ -154,6 +158,42 @@ describe('viewQueries', () => {
         queryKey: viewQueryKeys.state('r1')
       });
       expect(client.getQueryData(viewQueryKeys.state('r1'))).toEqual(ng_state);
+    });
+
+    it('an autosave write refetches no View list and puts the returned View in the list', async () => {
+      const saved = { short_key: 'k1', read_key: 'r1', state_version: 4 };
+      sendFetchRequest.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => saved
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } }
+      });
+      client.setQueryData(viewQueryKeys.list(), [
+        { short_key: 'k1', state_version: 3 },
+        { short_key: 'k2', state_version: 0 }
+      ]);
+      const invalidateQueries = vi.spyOn(client, 'invalidateQueries');
+      const { result } = renderHook(() => useUpdateViewMutation(), {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        )
+      });
+      await result.current.mutateAsync({
+        short_key: 'k1',
+        ng_state: {},
+        state_version: 3
+      });
+      // "Appears in Views" must follow datasets the write added or removed.
+      expect(invalidateQueries.mock.calls.map(([f]) => f?.queryKey)).toEqual([
+        viewQueryKeys.forDataLinkAll(),
+        viewQueryKeys.forDatasetAll()
+      ]);
+      expect(client.getQueryData(viewQueryKeys.list())).toEqual([
+        saved,
+        { short_key: 'k2', state_version: 0 }
+      ]);
     });
 
     it('throws StaleViewError on 409', async () => {
@@ -216,7 +256,7 @@ describe('viewQueries', () => {
       const w = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
       );
-      return { invalidateQueries, w };
+      return { client, invalidateQueries, w };
     }
     function expectInvalidated(
       spy: ReturnType<typeof setup>['invalidateQueries']
@@ -300,6 +340,49 @@ describe('viewQueries', () => {
         undefined
       );
       expectInvalidated(invalidateQueries);
+    });
+
+    // The viewer opened next takes its version from this list.
+    it('puts the restored View in the cached list and state', async () => {
+      const restored = {
+        short_key: 'k1',
+        read_key: 'r1',
+        ng_state: { restored: true },
+        state_version: 6
+      };
+      const { client, w } = setup(restored);
+      client.setQueryData(viewQueryKeys.list(), [
+        { short_key: 'k1', state_version: 5 }
+      ]);
+      const { result } = renderHook(() => useRestoreViewSnapshotMutation(), {
+        wrapper: w
+      });
+      await result.current.mutateAsync({ short_key: 'k1', key: 's1' });
+      expect(client.getQueryData(viewQueryKeys.list())).toEqual([restored]);
+      expect(client.getQueryData(viewQueryKeys.state('r1'))).toEqual({
+        restored: true
+      });
+    });
+
+    it('remove-sources puts the updated View in the cached list', async () => {
+      const updated = {
+        short_key: 'k1',
+        read_key: 'r1',
+        ng_state: { layers: [] },
+        state_version: 2
+      };
+      const { client, w } = setup(updated);
+      client.setQueryData(viewQueryKeys.list(), [
+        { short_key: 'k1', state_version: 1 }
+      ]);
+      const { result } = renderHook(() => useRemoveViewSourcesMutation(), {
+        wrapper: w
+      });
+      await result.current.mutateAsync({
+        short_key: 'k1',
+        sources: [{ fsp_name: 'fsp', path: 'a.zarr' }]
+      });
+      expect(client.getQueryData(viewQueryKeys.list())).toEqual([updated]);
     });
   });
 });

@@ -9,8 +9,12 @@ import { makeFakeBridge } from '@/__tests__/mocks/fakeNeuroglancer';
 import type { NeuroglancerBridge } from '@/hooks/useNeuroglancerViewer';
 
 const put = vi.hoisted(() => vi.fn());
+const list = vi.hoisted(() => ({ isFetching: false, refetch: vi.fn() }));
 vi.mock('@/contexts/ViewsContext', () => ({
-  useViewsContext: () => ({ updateViewMutation: { mutateAsync: put } })
+  useViewsContext: () => ({
+    updateViewMutation: { mutateAsync: put },
+    allViewsQuery: { isFetching: list.isFetching, refetch: list.refetch }
+  })
 }));
 
 const VIEW = { short_key: 'sk', state_version: 0 } as View;
@@ -55,6 +59,7 @@ const flushPromises = () => act(async () => {});
 describe('useViewAutosave', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    list.isFetching = false;
     put.mockReset();
     put.mockImplementation(async () => ({ state_version: 1 }));
   });
@@ -285,6 +290,66 @@ describe('useViewAutosave', () => {
     expect(put).toHaveBeenCalledWith(
       expect.objectContaining({ state_version: 7 })
     );
+  });
+
+  it('refreshVersion adopts the version in the refetched Views list', async () => {
+    list.refetch.mockResolvedValue({
+      data: [
+        { short_key: 'other', state_version: 9 },
+        { ...VIEW, state_version: 5 }
+      ]
+    });
+    const { edit, result } = setup();
+    await act(() => result.current.autosave.refreshVersion());
+    edit('A');
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(put).toHaveBeenCalledWith(
+      expect.objectContaining({ state_version: 5 })
+    );
+  });
+
+  it('takes its version only once the Views list is not fetching', async () => {
+    // A list mid-refetch can still hold a version from before a change
+    // this tab made (a restore, a remove) on the server.
+    list.isFetching = true;
+    const fake = makeFakeBridge({ layout: 'xy' });
+    const { rerender, unmount } = renderHook(
+      ({ view }: { view: View }) => {
+        const editState = useViewEditState(fake.bridge);
+        return useViewAutosave({ view, bridge: fake.bridge, editState });
+      },
+      { initialProps: { view: VIEW } }
+    );
+    act(() => fake.interact());
+    act(() => fake.change({ layout: 'A' }));
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(put).not.toHaveBeenCalled();
+    list.isFetching = false;
+    rerender({ view: { ...VIEW, state_version: 4 } });
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledWith(
+      expect.objectContaining({ ng_state: { layout: 'A' }, state_version: 4 })
+    );
+    await flushPromises();
+    unmount();
+  });
+
+  it('writes nothing on unmount before it has a version', () => {
+    list.isFetching = true;
+    const { edit, unmount } = setup();
+    edit('A');
+    unmount();
+    expect(put).not.toHaveBeenCalled();
   });
 
   it('sends the pending state with a keepalive PUT on pagehide', () => {

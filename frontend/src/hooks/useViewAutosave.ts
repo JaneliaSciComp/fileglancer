@@ -16,6 +16,8 @@ export type ViewAutosave = {
   flush: () => Promise<void>;
   /** After a server-side change this tab started (relink, restore). */
   adoptVersion: (stateVersion: number) => void;
+  /** adoptVersion, when only the refetched Views list has the new version. */
+  refreshVersion: () => Promise<void>;
 };
 
 const AUTOSAVE_DELAY_MS = 2000;
@@ -37,20 +39,22 @@ export function useViewAutosave({
   bridge: NeuroglancerBridge;
   editState: ViewEditState;
 }): ViewAutosave {
-  const { updateViewMutation } = useViewsContext();
+  const { updateViewMutation, allViewsQuery } = useViewsContext();
   const [status, setStatus] = useState<AutosaveStatus>('idle');
   const [error, setError] = useState<string | null>(null);
-  const active = view !== undefined && bridge.status === 'ready';
 
   // Read at write time, so a queued write sends what is current then.
   const latest = useRef({ view, bridge, editState, updateViewMutation });
   latest.current = { view, bridge, editState, updateViewMutation };
   // Captured once: a later Views-list refetch may carry another tab's
-  // version, and adopting it would defeat the staleness check.
-  const version = useRef<number | null>(view?.state_version ?? null);
-  if (version.current === null && view) {
+  // version, and adopting it would defeat the staleness check. Not while the
+  // list is fetching: it may predate a change this tab made on the server.
+  const version = useRef<number | null>(null);
+  if (version.current === null && view && !allViewsQuery.isFetching) {
     version.current = view.state_version;
   }
+  const active =
+    view !== undefined && bridge.status === 'ready' && version.current !== null;
   // A change no write has picked up yet.
   const pending = useRef(false);
   const stale = useRef(false);
@@ -208,7 +212,12 @@ export function useViewAutosave({
   useEffect(
     () => () => {
       const { view, bridge } = latest.current;
-      if (view && bridge.status === 'ready' && !stale.current) {
+      if (
+        view &&
+        bridge.status === 'ready' &&
+        version.current !== null &&
+        !stale.current
+      ) {
         void write().catch(() => {});
       }
     },
@@ -229,5 +238,14 @@ export function useViewAutosave({
     version.current = stateVersion;
   }, []);
 
-  return { status, error, flush, adoptVersion };
+  const refreshVersion = useCallback(async () => {
+    const { data } = await allViewsQuery.refetch();
+    const key = latest.current.view?.short_key;
+    const fresh = data?.find(v => v.short_key === key);
+    if (fresh) {
+      version.current = fresh.state_version;
+    }
+  }, [allViewsQuery]);
+
+  return { status, error, flush, adoptVersion, refreshVersion };
 }
