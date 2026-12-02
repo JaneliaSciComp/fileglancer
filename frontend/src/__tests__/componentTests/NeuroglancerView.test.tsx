@@ -1,9 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
 import type { ReactNode } from 'react';
 import toast from 'react-hot-toast';
+import { StaleViewError } from '@/queries/viewQueries';
 import type { View } from '@/queries/viewQueries';
 import { makeFakeBridge } from '@/__tests__/mocks/fakeNeuroglancer';
 
@@ -11,13 +18,15 @@ const { useViewStateByReadKey } = vi.hoisted(() => ({
   useViewStateByReadKey: vi.fn()
 }));
 const useViewsQuery = vi.hoisted(() => vi.fn(() => ({ data: [] as View[] })));
-const mutateAsync = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const createMutateAsync = vi.hoisted(() => vi.fn());
+const mutateAsync = vi.hoisted(() => vi.fn());
+const viewsRefetch = vi.hoisted(() => vi.fn());
 const route = vi.hoisted(() => ({
   readKey: 'rk1',
-  state: null as unknown,
-  search: ''
+  snapshotKey: 'snapkey1'
 }));
+const navigate = vi.hoisted(() => vi.fn());
+const createSnapshot = vi.hoisted(() => vi.fn());
+const restoreSnapshot = vi.hoisted(() => vi.fn());
 const { bridgeRef } = vi.hoisted(() => ({
   bridgeRef: {
     current: null as null | ReturnType<
@@ -28,17 +37,37 @@ const { bridgeRef } = vi.hoisted(() => ({
 vi.mock('@/hooks/useNeuroglancerViewer', () => ({
   useNeuroglancerViewer: () => bridgeRef.current!.bridge
 }));
-vi.mock('@/queries/viewQueries', () => ({
+vi.mock('@/queries/viewQueries', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/queries/viewQueries')>()),
   useViewStateByReadKey
 }));
+const { adoptSpy } = vi.hoisted(() => ({ adoptSpy: vi.fn() }));
+vi.mock('@/hooks/useViewAutosave', async importOriginal => {
+  const actual =
+    await importOriginal<typeof import('@/hooks/useViewAutosave')>();
+  return {
+    ...actual,
+    useViewAutosave: (...args: Parameters<typeof actual.useViewAutosave>) => {
+      const result = actual.useViewAutosave(...args);
+      return {
+        ...result,
+        adoptVersion: (v: number) => {
+          adoptSpy(v);
+          result.adoptVersion(v);
+        }
+      };
+    }
+  };
+});
 vi.mock('@/queries/versionQuery', () => ({
   default: () => ({ data: { version: '9.9.9' }, isPending: false })
 }));
 vi.mock('@/contexts/ViewsContext', () => ({
   useViewsContext: () => ({
-    allViewsQuery: useViewsQuery(),
+    allViewsQuery: { ...useViewsQuery(), refetch: viewsRefetch },
     updateViewMutation: { mutateAsync },
-    createViewMutation: { mutateAsync: createMutateAsync }
+    createViewSnapshotMutation: { mutateAsync: createSnapshot },
+    restoreViewSnapshotMutation: { mutateAsync: restoreSnapshot }
   })
 }));
 const ngBase = vi.hoisted(() => ({
@@ -48,13 +77,12 @@ vi.mock('@/hooks/useDefaultNeuroglancerBaseUrl', () => ({
   useInternalNeuroglancerBaseUrl: () => ngBase.current,
   useDefaultNeuroglancerBaseUrl: () => 'https://ng-preferred.example/'
 }));
-const navigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router', () => ({
-  useParams: () => ({ readKey: route.readKey }),
-  useLocation: () => ({ state: route.state, search: route.search }),
+  useParams: () => ({
+    readKey: route.readKey,
+    snapshotKey: route.snapshotKey
+  }),
   useNavigate: () => navigate,
-  Navigate: ({ to }: { to: string }) =>
-    createElement('div', { 'data-testid': 'redirect' }, to),
   Link: ({ to, children }: { to: string; children: ReactNode }) =>
     createElement('a', { href: to }, children)
 }));
@@ -104,9 +132,11 @@ vi.mock('@/components/ui/Views/ViewerSidebar', () => ({
   default: ({
     bridge,
     editState,
+    onRestored,
     tab,
     viewLayers
   }: {
+    onRestored: (v: unknown) => void;
     tab: string;
     viewLayers: { path: string | null }[];
     bridge: { setState: (s: Record<string, unknown>) => void };
@@ -122,6 +152,14 @@ vi.mock('@/components/ui/Views/ViewerSidebar', () => ({
       data-sources={viewLayers.map(l => l.path).join(',')}
       data-tab={tab}
     >
+      <button
+        onClick={() =>
+          onRestored({ ng_state: { restored: true }, state_version: 7 })
+        }
+        type="button"
+      >
+        fake restore
+      </button>
       <button onClick={() => editState.addSources(['plainKey'])} type="button">
         fake add unsupported
       </button>
@@ -160,8 +198,11 @@ const OWNED = {
   owner: 'me',
   created_at: '',
   updated_at: '',
-  layers: []
+  layers: [],
+  snapshots: [],
+  state_version: 0
 } as unknown as View;
+const LIVE = { layers: [{ name: 'L0' }], layout: '4panel' };
 
 function renderViewer(options: { title?: string } = {}) {
   useViewStateByReadKey.mockReturnValue({
@@ -172,12 +213,25 @@ function renderViewer(options: { title?: string } = {}) {
   return render(<NeuroglancerView />);
 }
 
-/** Save sits in the toolbar always; it only enables once the View is dirty. */
-const findEnabledSave = () =>
-  screen.findByRole('button', { name: 'Save' }).then(async button => {
-    await waitFor(() => expect(button).toBeEnabled());
-    return button;
+const tick = (ms: number) =>
+  act(() => {
+    vi.advanceTimersByTime(ms);
   });
+const settle = () => act(async () => {});
+
+/** A user edit, then the edit-state compare (300 ms); no autosave yet. */
+function edit(state: Record<string, unknown> = LIVE) {
+  act(() => bridgeRef.current!.interact());
+  act(() => bridgeRef.current!.change(state));
+  tick(300);
+}
+
+/** An edit followed by its autosave write, settled. */
+async function editAndAutosave(state: Record<string, unknown> = LIVE) {
+  edit(state);
+  tick(2000);
+  await settle();
+}
 
 describe('NeuroglancerView', () => {
   beforeEach(() => {
@@ -186,186 +240,12 @@ describe('NeuroglancerView', () => {
     useViewsQuery.mockReturnValue({ data: [] });
     ngBase.current = 'https://ng.example/';
     mutateAsync.mockReset();
-    navigate.mockReset();
     downloadTextFile.mockReset();
-    mutateAsync.mockResolvedValue(undefined);
-    createMutateAsync
-      .mockReset()
-      .mockResolvedValue({ short_key: 'sk-new', read_key: 'rk-new' });
+    mutateAsync.mockResolvedValue({ ...OWNED, state_version: 1 });
+    viewsRefetch.mockReset();
+    viewsRefetch.mockResolvedValue({ data: [OWNED] });
     route.readKey = 'rk1';
-    route.state = null;
-    route.search = '';
-    localStorage.clear();
     bridgeRef.current = makeFakeBridge({ layers: [{ name: 'L0' }] });
-  });
-
-  describe('draft at /view/new', () => {
-    const DRAFT = {
-      name: 'my.zarr',
-      ng_state: { layers: [{ name: 'L0' }] },
-      layers: [
-        { sharing_key: 'k1', layer_index: 0, channel: null, opts: null }
-      ],
-      datasets: [
-        {
-          url: 'u',
-          sharing_key: 'k1',
-          url_prefix: 'p',
-          fsp_name: 'f',
-          path: '/my.zarr',
-          label: 'my.zarr'
-        }
-      ]
-    };
-
-    function renderDraft() {
-      route.readKey = 'new';
-      route.state = { draft: DRAFT };
-      useViewStateByReadKey.mockReturnValue({
-        data: undefined,
-        isPending: true
-      });
-      return render(<NeuroglancerView />);
-    }
-
-    it('shows the draft unsaved, with its default name and no fetch', async () => {
-      renderDraft();
-      expect(screen.getByText('my.zarr')).toBeInTheDocument();
-      expect(useViewStateByReadKey).toHaveBeenCalledWith(undefined);
-      await findEnabledSave();
-    });
-
-    it("names the draft's layers in the sidebar from its datasets", async () => {
-      renderDraft();
-      await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-      expect(
-        screen.getByRole('complementary', { name: 'View data sidebar' })
-      ).toHaveAttribute('data-sources', '/my.zarr');
-    });
-
-    it('Save creates the View from the live state and moves to its URL', async () => {
-      renderDraft();
-      await userEvent.click(await findEnabledSave());
-      expect(createMutateAsync).toHaveBeenCalledWith({
-        ...DRAFT,
-        ng_state: { layers: [{ name: 'L0' }] }
-      });
-      expect(mutateAsync).not.toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledWith('/view/rk-new', { replace: true });
-    });
-
-    it('records data added before the first Save with a follow-up update', async () => {
-      renderDraft();
-      await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-      await userEvent.click(screen.getByRole('button', { name: 'fake add' }));
-      await userEvent.click(
-        screen.getByRole('button', { name: 'fake add unsupported' })
-      );
-      await userEvent.click(await findEnabledSave());
-      const live = { layers: [{ name: 'L0' }, { name: 'added' }] };
-      expect(createMutateAsync).toHaveBeenCalledWith({
-        ...DRAFT,
-        ng_state: live
-      });
-      expect(mutateAsync).toHaveBeenCalledWith({
-        short_key: 'sk-new',
-        ng_state: live,
-        unsupported_sharing_keys: ['plainKey']
-      });
-      expect(toast.success).toHaveBeenCalledWith('Created View "my.zarr"');
-    });
-
-    it('keeps the created View dirty when the follow-up update fails', async () => {
-      mutateAsync.mockRejectedValueOnce(new Error('Server error'));
-      renderDraft();
-      await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-      await userEvent.click(screen.getByRole('button', { name: 'fake add' }));
-      await userEvent.click(await findEnabledSave());
-      expect(navigate).toHaveBeenCalledWith('/view/rk-new', { replace: true });
-      expect(toast.error).toHaveBeenCalledWith('Server error');
-      expect(toast.success).not.toHaveBeenCalledWith('Created View "my.zarr"');
-    });
-
-    it('leaves without asking and offers no Discard', async () => {
-      renderDraft();
-      await findEnabledSave();
-      expect(screen.getByText('Save to access View later')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
-      const leave = new Event('beforeunload', { cancelable: true });
-      window.dispatchEvent(leave);
-      expect(leave.defaultPrevented).toBe(false);
-      await userEvent.click(screen.getByRole('link', { name: /^views$/i }));
-      expect(screen.queryByText(/leaving this page discards them/i)).toBeNull();
-    });
-
-    it('Download JSON asks first; Save and continue creates then downloads', async () => {
-      renderDraft();
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Download JSON' })
-      );
-      expect(screen.getByText('Unsaved View')).toBeInTheDocument();
-      expect(
-        screen.getByRole('button', { name: 'Continue without saving' })
-      ).toBeInTheDocument();
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Save and continue' })
-      );
-      expect(createMutateAsync).toHaveBeenCalled();
-      expect(downloadTextFile).toHaveBeenCalledWith(
-        JSON.stringify({ layers: [{ name: 'L0' }] }, null, 2),
-        'my.zarr.json'
-      );
-    });
-
-    it('Copy link requires a save and copies the created View link', async () => {
-      const user = userEvent.setup();
-      renderDraft();
-      await user.click(
-        screen.getByRole('button', { name: 'Copy link to share' })
-      );
-      expect(
-        screen.getByText(/save it to get a link you can share/i)
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByRole('button', { name: 'Continue without saving' })
-      ).toBeNull();
-      await user.click(
-        screen.getByRole('button', { name: 'Save and continue' })
-      );
-      await waitFor(() =>
-        expect(copyToClipboard).toHaveBeenCalledWith(
-          `${window.location.origin}/view/rk-new`
-        )
-      );
-    });
-
-    it('loads a new-tab draft from localStorage via ?draft=id and clears it on Save', async () => {
-      route.readKey = 'new';
-      route.search = '?draft=d1';
-      localStorage.setItem(
-        'fg-view-draft:d1',
-        JSON.stringify({ draft: DRAFT, storedAt: Date.now() })
-      );
-      useViewStateByReadKey.mockReturnValue({
-        data: undefined,
-        isPending: true
-      });
-      render(<NeuroglancerView />);
-      expect(screen.getByText('my.zarr')).toBeInTheDocument();
-      await userEvent.click(await findEnabledSave());
-      await waitFor(() => expect(createMutateAsync).toHaveBeenCalled());
-      expect(localStorage.getItem('fg-view-draft:d1')).toBeNull();
-    });
-
-    it('redirects to the Views list when there is no draft (e.g. a reload)', () => {
-      route.readKey = 'new';
-      useViewStateByReadKey.mockReturnValue({
-        data: undefined,
-        isPending: true
-      });
-      render(<NeuroglancerView />);
-      expect(screen.getByTestId('redirect')).toHaveTextContent('/ngviews');
-    });
   });
 
   it('shows a loading state while pending', () => {
@@ -378,6 +258,22 @@ describe('NeuroglancerView', () => {
     expect(screen.getByText(/loading/i)).toBeInTheDocument();
   });
 
+  it('says the load failed, not that the View is gone, on a server error', () => {
+    useViewStateByReadKey.mockReturnValue({
+      data: undefined,
+      isPending: false,
+      isError: true,
+      error: new Error('500 Internal Server Error')
+    });
+    render(<NeuroglancerView />);
+    expect(
+      screen.getByText(
+        "Couldn't load this View: 500 Internal Server Error. Try reloading the page."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/doesn't exist/)).toBeNull();
+  });
+
   it('shows "not found" when the key resolves to null', () => {
     useViewStateByReadKey.mockReturnValue({
       data: null,
@@ -385,7 +281,107 @@ describe('NeuroglancerView', () => {
       isError: false
     });
     render(<NeuroglancerView />);
-    expect(screen.getByText(/view not found/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "This View doesn't exist. It may have been deleted, or it was a scratch View that expired."
+      )
+    ).toBeInTheDocument();
+  });
+
+  describe('snapshot page', () => {
+    const SNAP = {
+      key: 'snapkey1',
+      name: 'Fig 3',
+      created_at: '',
+      broken: false
+    };
+    const OWNED_SNAP = { ...OWNED, name: 'Cortex', snapshots: [SNAP] } as View;
+    const moved = { layers: [{ name: 'L0' }], layout: '3d' };
+
+    function renderSnapshot(title = 'Cortex – Fig 3') {
+      useViewStateByReadKey.mockReturnValue({
+        data: { title, layers: [{ name: 'L0' }] },
+        isPending: false,
+        isError: false
+      });
+      return render(<NeuroglancerView snapshot />);
+    }
+
+    beforeEach(() => {
+      createSnapshot.mockReset();
+      createSnapshot.mockResolvedValue({ ...SNAP, key: 'newkey' });
+      restoreSnapshot.mockReset();
+      restoreSnapshot.mockResolvedValue(OWNED_SNAP);
+      navigate.mockReset();
+    });
+
+    it('is read-only for a non-owner and hides the View link', () => {
+      renderSnapshot();
+      expect(screen.getByText('Snapshot: Cortex – Fig 3')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('link', { name: /open live view/i })
+      ).toBeNull();
+      expect(screen.queryByText(/saved|saving/i)).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: /take snapshot/i })
+      ).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Snapshots' })).toBeNull();
+    });
+
+    it('copies the snapshot link', async () => {
+      renderSnapshot();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Copy link to share' })
+      );
+      expect(copyToClipboard).toHaveBeenCalledWith(
+        `${window.location.origin}/snapshot/snapkey1`
+      );
+    });
+
+    it('shows the owner both names and a link to the live View', () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED_SNAP] });
+      renderSnapshot();
+      expect(
+        screen.getByText("Snapshot 'Fig 3' of Cortex")
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('link', { name: 'Open live View' })
+      ).toHaveAttribute('href', '/view/rk1');
+      expect(
+        screen.queryByRole('button', { name: /restore|take snapshot/i })
+      ).toBeNull();
+      expect(screen.queryByLabelText('View data sidebar')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Snapshots' })).toBeNull();
+    });
+
+    it('never writes an owner edit', async () => {
+      vi.useFakeTimers();
+      try {
+        useViewsQuery.mockReturnValue({ data: [OWNED_SNAP] });
+        renderSnapshot();
+        edit(moved);
+        tick(2000);
+        await settle();
+        expect(mutateAsync).not.toHaveBeenCalled();
+        expect(createSnapshot).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows the snapshot message for an unknown key', () => {
+      useViewStateByReadKey.mockReturnValue({
+        data: null,
+        isPending: false,
+        isError: false
+      });
+      render(<NeuroglancerView snapshot />);
+      expect(
+        screen.getByText(
+          "This snapshot doesn't exist. It may have been deleted."
+        )
+      ).toBeInTheDocument();
+    });
   });
 
   it('iframes Neuroglancer with the inline state and shows the export actions', () => {
@@ -488,63 +484,262 @@ describe('NeuroglancerView', () => {
     expect(screen.queryByLabelText('Edit view name')).not.toBeInTheDocument();
   });
 
-  it('enables Save and shows Discard once the View has unsaved changes', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    renderViewer();
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-    expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
-    act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [{ name: 'L0' }], layout: '4panel' });
-    expect(await findEnabledSave()).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument();
-  });
+  describe('autosave', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
 
-  it('saves the live viewer state', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    renderViewer();
-    act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [{ name: 'L0' }], layout: '4panel' });
-    await userEvent.click(await findEnabledSave());
-    expect(mutateAsync).toHaveBeenCalledWith({
-      short_key: 'sk1',
-      ng_state: { layers: [{ name: 'L0' }], layout: '4panel' }
+    it('writes the live viewer state 2 s after the last change', async () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      renderViewer();
+      edit();
+      tick(1999);
+      expect(mutateAsync).not.toHaveBeenCalled();
+      tick(1);
+      expect(mutateAsync).toHaveBeenCalledWith({
+        short_key: 'sk1',
+        ng_state: LIVE,
+        state_version: 0
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Saving…');
+      await settle();
+      expect(screen.getByRole('status')).toHaveTextContent('Saved');
     });
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
-    );
-    expect(toast.success).toHaveBeenCalledWith('View saved');
+
+    it('does not change the iframe src when an autosave completes', async () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      const { rerender } = renderViewer();
+      const before = screen.getByTitle(/neuroglancer/i).getAttribute('src');
+      await editAndAutosave();
+      expect(mutateAsync).toHaveBeenCalledTimes(1);
+      // The mutation sets the state cache to what it stored.
+      useViewStateByReadKey.mockReturnValue({
+        data: LIVE,
+        isPending: false,
+        isError: false
+      });
+      rerender(<NeuroglancerView />);
+      expect(screen.getByTitle(/neuroglancer/i).getAttribute('src')).toBe(
+        before
+      );
+    });
+
+    it('shows the error when a write fails and retries on the next change', async () => {
+      mutateAsync.mockRejectedValueOnce(new Error('Server error'));
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      renderViewer();
+      await editAndAutosave();
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "Couldn't save: Server error"
+      );
+      const next = { layers: [{ name: 'L0' }], layout: '3d' };
+      await editAndAutosave(next);
+      expect(mutateAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ng_state: next, state_version: 0 })
+      );
+      expect(screen.getByRole('status')).toHaveTextContent('Saved');
+    });
+
+    it('shows the stale banner and Reload on 409', async () => {
+      mutateAsync.mockRejectedValueOnce(new StaleViewError());
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      renderViewer();
+      await editAndAutosave();
+      expect(
+        screen.getByText(
+          'This View changed elsewhere. Reload to see the latest version.'
+        )
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Undo session changes' })
+      ).toBeNull();
+      // Stops for good: later changes write nothing.
+      await editAndAutosave({ layers: [], layout: '3d' });
+      expect(mutateAsync).toHaveBeenCalledTimes(1);
+      const reload = vi.fn();
+      vi.stubGlobal('location', { ...window.location, reload });
+      fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+      expect(reload).toHaveBeenCalled();
+      vi.unstubAllGlobals();
+    });
+
+    it('Undo session changes restores the loaded state, then autosaves it', async () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      const setState = vi.spyOn(bridgeRef.current!.bridge, 'setState');
+      renderViewer();
+      const undo = screen.getByRole('button', {
+        name: 'Undo session changes'
+      });
+      expect(undo).toBeDisabled();
+      await editAndAutosave();
+      expect(undo).toBeEnabled();
+      fireEvent.click(undo);
+      expect(setState).toHaveBeenCalledWith({ layers: [{ name: 'L0' }] });
+      tick(2300);
+      await settle();
+      expect(mutateAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ng_state: { layers: [{ name: 'L0' }] },
+          state_version: 1
+        })
+      );
+      expect(undo).toBeDisabled();
+    });
+
+    it('never writes for a non-owner', async () => {
+      useViewsQuery.mockReturnValue({ data: [] });
+      renderViewer();
+      await editAndAutosave();
+      expect(mutateAsync).not.toHaveBeenCalled();
+      expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it('exports and copies inside the click, then stores the pending write', async () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      renderViewer();
+      edit();
+      fireEvent.click(screen.getByRole('button', { name: /download json/i }));
+      // Before any await: browsers block new tabs and the clipboard after one.
+      expect(downloadTextFile).toHaveBeenCalledWith(
+        JSON.stringify(LIVE, null, 2),
+        'Mine.json'
+      );
+      // Flushed at once, without waiting out the 2 s.
+      expect(mutateAsync).toHaveBeenCalledTimes(1);
+      await settle();
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /open in neuroglancer/i })
+      );
+      expect(open).toHaveBeenCalledWith(
+        expect.stringContaining(encodeURIComponent(JSON.stringify(LIVE))),
+        '_blank',
+        'noopener,noreferrer'
+      );
+      // The new tab follows the Internal/External preference, not the iframe's URL.
+      expect(open.mock.calls[0][0]).toMatch(
+        /^https:\/\/ng-preferred\.example\//
+      );
+      // Only the iframe carries the cache-busting query; shared URLs stay clean.
+      expect(open.mock.calls[0][0]).not.toContain('?v=');
+
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Copy link to share' })
+      );
+      expect(copyToClipboard).toHaveBeenCalledWith(
+        `${window.location.origin}/view/rk1`
+      );
+      await settle();
+      // Nothing was pending after the first flush.
+      expect(mutateAsync).toHaveBeenCalledTimes(1);
+      open.mockRestore();
+    });
+
+    it('exports the state on screen and reports a failed flush', async () => {
+      mutateAsync.mockRejectedValueOnce(new Error('Server error'));
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      renderViewer();
+      edit();
+      fireEvent.click(screen.getByRole('button', { name: /download json/i }));
+      await settle();
+      expect(toast.error).toHaveBeenCalledWith("Couldn't save: Server error");
+      expect(downloadTextFile).toHaveBeenCalled();
+    });
+
+    it('lets a non-owner export the state on screen without writing', async () => {
+      renderViewer();
+      edit();
+      fireEvent.click(screen.getByRole('button', { name: /download json/i }));
+      await settle();
+      expect(mutateAsync).not.toHaveBeenCalled();
+      expect(downloadTextFile).toHaveBeenCalledWith(
+        JSON.stringify(LIVE, null, 2),
+        'Untitled View.json'
+      );
+    });
+
+    it('autosaves a dataset added from the sidebar', async () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      renderViewer();
+      fireEvent.click(screen.getByRole('button', { name: 'Add data' }));
+      // No in-viewer interaction first: the add alone must count as an edit.
+      fireEvent.click(screen.getByRole('button', { name: 'fake add' }));
+      tick(2000);
+      expect(mutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ng_state: { layers: [{ name: 'L0' }, { name: 'added' }] }
+        })
+      );
+    });
+
+    it('autosaves unsupported sources added and removed from the sidebar', async () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      renderViewer();
+      fireEvent.click(screen.getByRole('button', { name: 'Add data' }));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'fake add unsupported' })
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'fake remove unsupported' })
+      );
+      tick(2000);
+      expect(mutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          short_key: 'sk1',
+          unsupported_sharing_keys: ['plainKey'],
+          removed_unsupported_sharing_keys: ['savedKey']
+        })
+      );
+    });
+
+    it('sends the version from the relink on the next write', async () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      viewsRefetch.mockResolvedValue({
+        data: [{ ...OWNED, state_version: 5 }]
+      });
+      const relinked = { layers: [{ name: 'L0', source: 'new' }] };
+      useViewStateByReadKey.mockReturnValue({
+        data: { layers: [{ name: 'L0' }] },
+        isPending: false,
+        isError: false,
+        refetch: vi.fn().mockResolvedValue({ data: relinked })
+      });
+      render(<NeuroglancerView />);
+      fireEvent.click(screen.getByText('banner relink'));
+      await settle();
+      fireEvent.click(screen.getByText('dialog relinked'));
+      await settle();
+      await editAndAutosave();
+      expect(mutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ state_version: 5 })
+      );
+    });
+
+    it('tells the owner when Neuroglancer reloads with unsaved changes', () => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      const { rerender } = renderViewer();
+      edit();
+      bridgeRef.current!.bridge.status = 'loading';
+      rerender(<NeuroglancerView />);
+      expect(toast.error).toHaveBeenCalledWith(
+        'Neuroglancer reloaded, so unsaved changes may have been lost'
+      );
+      tick(5000);
+      expect(mutateAsync).not.toHaveBeenCalled();
+    });
   });
 
-  it('keeps unsaved changes when Save fails', async () => {
-    mutateAsync.mockRejectedValueOnce(new Error('Server error'));
+  it('shows no Save button and lets the page close mid-edit', async () => {
     useViewsQuery.mockReturnValue({ data: [OWNED] });
     renderViewer();
     act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [{ name: 'L0' }], layout: '4panel' });
-    await userEvent.click(await findEnabledSave());
-    expect(toast.error).toHaveBeenCalledWith('Server error');
-    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
-  });
-
-  it('discard restores the saved state', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    const setState = vi.spyOn(bridgeRef.current!.bridge, 'setState');
-    renderViewer();
-    act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [{ name: 'L0' }], layout: '4panel' });
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Discard' })
-    );
-    expect(setState).toHaveBeenCalledWith({ layers: [{ name: 'L0' }] });
-  });
-
-  it('never shows Save to a non-owner', async () => {
-    useViewsQuery.mockReturnValue({ data: [] });
-    renderViewer();
-    act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [], layout: '4panel' });
+    act(() => bridgeRef.current!.change(LIVE));
     await new Promise(r => setTimeout(r, 400));
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
+    const leave = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leave);
+    expect(leave.defaultPrevented).toBe(false);
   });
 
   it('tells the owner when editing is unavailable', () => {
@@ -569,8 +764,8 @@ describe('NeuroglancerView', () => {
   });
 
   it('loads the iframe from the refetched state, not a stale cached one', () => {
-    // Reopening a View after "Save and continue" left the page: the cache
-    // still holds the old state while the mount refetch is in flight.
+    // Reopening a View soon after leaving it: the cache can still hold an
+    // older state while the mount refetch is in flight.
     useViewStateByReadKey.mockReturnValue({
       data: { layers: [{ name: 'old' }] },
       isPending: false,
@@ -593,7 +788,7 @@ describe('NeuroglancerView', () => {
     expect(src).not.toContain('"old"');
   });
 
-  it('does not reload the iframe when the saved state refetches', () => {
+  it('does not reload the iframe when the stored state refetches', () => {
     const { rerender } = renderViewer({ title: 'My View' });
     const iframe = screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement;
     const src = iframe.src;
@@ -608,18 +803,69 @@ describe('NeuroglancerView', () => {
     );
   });
 
-  it('warns before leaving with unsaved changes', async () => {
+  it('pushes a restored snapshot into the viewer without reloading it', async () => {
     useViewsQuery.mockReturnValue({ data: [OWNED] });
+    const setState = vi.spyOn(bridgeRef.current!.bridge, 'setState');
     renderViewer();
-    const clean = new Event('beforeunload', { cancelable: true });
-    window.dispatchEvent(clean);
-    expect(clean.defaultPrevented).toBe(false);
-    act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [], layout: '4panel' });
-    await findEnabledSave();
-    const dirty = new Event('beforeunload', { cancelable: true });
-    window.dispatchEvent(dirty);
-    expect(dirty.defaultPrevented).toBe(true);
+    const src = (screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement).src;
+    await userEvent.click(screen.getByRole('button', { name: /sources/i }));
+    await userEvent.click(screen.getByText('fake restore'));
+    expect(setState).toHaveBeenCalledWith({ restored: true });
+    expect(adoptSpy).toHaveBeenCalledWith(7);
+    expect((screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement).src).toBe(
+      src
+    );
+  });
+
+  describe('when the bridge is unavailable', () => {
+    beforeEach(() => {
+      useViewsQuery.mockReturnValue({ data: [OWNED] });
+      bridgeRef.current!.bridge.status = 'unavailable';
+    });
+
+    it('lets the owner open the Snapshots tab, but not Add data or Sources', async () => {
+      renderViewer();
+      expect(screen.queryByRole('button', { name: 'Add data' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Snapshots' }));
+      expect(
+        screen.getByRole('complementary', { name: 'View data sidebar' })
+      ).toHaveAttribute('data-tab', 'snapshots');
+    });
+
+    it('Take snapshot creates one and opens the Snapshots tab', async () => {
+      createSnapshot.mockReset();
+      createSnapshot.mockResolvedValue({});
+      renderViewer();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Take snapshot' })
+      );
+      expect(createSnapshot).toHaveBeenCalledWith({
+        short_key: 'sk1',
+        name: expect.stringMatching(/^Snapshot \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+      });
+      expect(
+        await screen.findByRole('complementary', { name: 'View data sidebar' })
+      ).toHaveAttribute('data-tab', 'snapshots');
+    });
+
+    it('does not offer Snapshots to a non-owner', () => {
+      useViewsQuery.mockReturnValue({ data: [] });
+      renderViewer();
+      expect(screen.queryByRole('button', { name: 'Snapshots' })).toBeNull();
+    });
+
+    it('reloads the iframe on restore and adopts the version', async () => {
+      renderViewer();
+      const before = (screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement)
+        .src;
+      await userEvent.click(screen.getByRole('button', { name: 'Snapshots' }));
+      await userEvent.click(screen.getByText('fake restore'));
+      expect(adoptSpy).toHaveBeenCalledWith(7);
+      const after = (screen.getByTitle(/neuroglancer/i) as HTMLIFrameElement)
+        .src;
+      expect(after).not.toBe(before);
+      expect(decodeURIComponent(after)).toContain('"restored":true');
+    });
   });
 
   it('pushes the relinked state into the viewer', async () => {
@@ -675,16 +921,6 @@ describe('NeuroglancerView', () => {
     ).toContain('https://ng.example/?v=9.9.9#!');
   });
 
-  it('does not warn a non-owner before leaving', async () => {
-    renderViewer();
-    act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [], layout: '4panel' });
-    await new Promise(r => setTimeout(r, 400));
-    const leave = new Event('beforeunload', { cancelable: true });
-    window.dispatchEvent(leave);
-    expect(leave.defaultPrevented).toBe(false);
-  });
-
   it('keeps the viewer when a background refetch fails', () => {
     const { rerender } = renderViewer({ title: 'My View' });
     useViewStateByReadKey.mockReturnValue({
@@ -694,160 +930,6 @@ describe('NeuroglancerView', () => {
     });
     rerender(<NeuroglancerView />);
     expect(screen.getByTitle(/neuroglancer/i)).toBeInTheDocument();
-  });
-
-  it('tells the owner when Neuroglancer reloads with unsaved changes', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    const { rerender } = renderViewer();
-    act(() => bridgeRef.current!.interact());
-    bridgeRef.current!.change({ layers: [{ name: 'L0' }], layout: '4panel' });
-    await findEnabledSave();
-    bridgeRef.current!.bridge.status = 'loading';
-    rerender(<NeuroglancerView />);
-    expect(toast.error).toHaveBeenCalledWith(
-      'Neuroglancer reloaded, so unsaved changes may have been lost'
-    );
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-  });
-
-  describe('with unsaved changes', () => {
-    const SAVED = { layers: [{ name: 'L0' }] };
-    const LIVE = { layers: [{ name: 'L0' }], layout: '4panel' };
-
-    async function renderDirty(views: View[] = [OWNED]) {
-      useViewsQuery.mockReturnValue({ data: views });
-      useViewStateByReadKey.mockReturnValue({
-        data: SAVED,
-        isPending: false,
-        isError: false
-      });
-      render(<NeuroglancerView />);
-      act(() => bridgeRef.current!.interact());
-      bridgeRef.current!.change(LIVE);
-      await new Promise(r => setTimeout(r, 400));
-    }
-
-    it('asks before following an in-app link, and can leave without saving', async () => {
-      await renderDirty();
-      await userEvent.click(screen.getByRole('link', { name: /^views$/i }));
-      expect(navigate).not.toHaveBeenCalled();
-      expect(
-        await screen.findByText(/leaving this page discards them/i)
-      ).toBeInTheDocument();
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Continue without saving' })
-      );
-      expect(navigate).toHaveBeenCalledWith('/ngviews');
-      expect(mutateAsync).not.toHaveBeenCalled();
-    });
-
-    it('saves before following the link', async () => {
-      await renderDirty();
-      await userEvent.click(screen.getByRole('link', { name: /^views$/i }));
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Save and continue' })
-      );
-      expect(mutateAsync).toHaveBeenCalledWith({
-        short_key: 'sk1',
-        ng_state: LIVE
-      });
-      expect(navigate).toHaveBeenCalledWith('/ngviews');
-    });
-
-    it('stays on the page when that save fails', async () => {
-      mutateAsync.mockRejectedValueOnce(new Error('Server error'));
-      await renderDirty();
-      await userEvent.click(screen.getByRole('link', { name: /^views$/i }));
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Save and continue' })
-      );
-      expect(toast.error).toHaveBeenCalledWith('Server error');
-      expect(navigate).not.toHaveBeenCalled();
-    });
-
-    it('cancel stays on the page', async () => {
-      await renderDirty();
-      await userEvent.click(screen.getByRole('link', { name: /^views$/i }));
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Cancel' })
-      );
-      expect(navigate).not.toHaveBeenCalled();
-      await waitFor(() =>
-        expect(
-          screen.queryByRole('button', { name: 'Continue without saving' })
-        ).toBeNull()
-      );
-    });
-
-    it('asks before Download JSON; continuing downloads the saved View', async () => {
-      await renderDirty();
-      await userEvent.click(
-        screen.getByRole('button', { name: /download json/i })
-      );
-      expect(downloadTextFile).not.toHaveBeenCalled();
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Continue without saving' })
-      );
-      expect(downloadTextFile).toHaveBeenCalledWith(
-        JSON.stringify(SAVED, null, 2),
-        'Mine.json'
-      );
-    });
-
-    it('saving first downloads what was saved', async () => {
-      await renderDirty();
-      await userEvent.click(
-        screen.getByRole('button', { name: /download json/i })
-      );
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Save and continue' })
-      );
-      expect(downloadTextFile).toHaveBeenCalledWith(
-        JSON.stringify(LIVE, null, 2),
-        'Mine.json'
-      );
-    });
-
-    it('asks before Open in Neuroglancer and Copy link', async () => {
-      const open = vi.spyOn(window, 'open').mockReturnValue(null);
-      await renderDirty();
-      await userEvent.click(
-        screen.getByRole('button', { name: /open in neuroglancer/i })
-      );
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Continue without saving' })
-      );
-      expect(open).toHaveBeenCalledWith(
-        expect.stringContaining(encodeURIComponent(JSON.stringify(SAVED))),
-        '_blank',
-        'noopener,noreferrer'
-      );
-      // The new tab follows the Internal/External preference, not the iframe's URL.
-      expect(open.mock.calls[0][0]).toMatch(
-        /^https:\/\/ng-preferred\.example\//
-      );
-      // Only the iframe carries the cache-busting query; shared URLs stay clean.
-      expect(open.mock.calls[0][0]).not.toContain('?v=');
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Copy link to share' })
-      );
-      expect(copyToClipboard).not.toHaveBeenCalled();
-      await userEvent.click(
-        await screen.findByRole('button', { name: 'Continue without saving' })
-      );
-      expect(copyToClipboard).toHaveBeenCalledWith(
-        `${window.location.origin}/view/rk1`
-      );
-      open.mockRestore();
-    });
-
-    it('lets a non-owner export without asking', async () => {
-      await renderDirty([]);
-      await userEvent.click(
-        screen.getByRole('button', { name: /download json/i })
-      );
-      expect(downloadTextFile).toHaveBeenCalledTimes(1);
-    });
   });
 
   it('lets the owner open and close the Add data sidebar', async () => {
@@ -893,47 +975,6 @@ describe('NeuroglancerView', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
     expect(screen.getByTitle(/neuroglancer/i)).toBe(iframe);
     expect(iframe.src).toBe(src);
-  });
-
-  it('shows the Save bar after adding from the sidebar', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    renderViewer();
-    await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-    // No in-viewer interaction first: the add alone must count as an edit.
-    await userEvent.click(screen.getByRole('button', { name: 'fake add' }));
-    expect(await findEnabledSave()).toBeInTheDocument();
-  });
-
-  it('saves an unsupported dataset added from the sidebar as a source', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    renderViewer();
-    await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-    await userEvent.click(
-      screen.getByRole('button', { name: 'fake add unsupported' })
-    );
-    await userEvent.click(await findEnabledSave());
-    expect(mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        short_key: 'sk1',
-        unsupported_sharing_keys: ['plainKey']
-      })
-    );
-  });
-
-  it('drops a removed unsupported source on Save', async () => {
-    useViewsQuery.mockReturnValue({ data: [OWNED] });
-    renderViewer();
-    await userEvent.click(screen.getByRole('button', { name: 'Add data' }));
-    await userEvent.click(
-      screen.getByRole('button', { name: 'fake remove unsupported' })
-    );
-    await userEvent.click(await findEnabledSave());
-    expect(mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        short_key: 'sk1',
-        removed_unsupported_sharing_keys: ['savedKey']
-      })
-    );
   });
 
   it('hides Add data from a non-owner', () => {

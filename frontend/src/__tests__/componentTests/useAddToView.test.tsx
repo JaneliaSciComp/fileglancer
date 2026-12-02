@@ -44,10 +44,27 @@ function setup(
   const onEdited = vi.fn();
   const onAddSources = vi.fn();
   const onAdded = vi.fn();
+  // Resolves only once the viewer still shows what it did when asked.
+  const onRelinked = vi.fn(async () => {
+    expect(fake.bridge.getState()).toEqual(state);
+  });
   const { result } = renderHook(() =>
-    useAddToView(fake.bridge, { viewLayers, onEdited, onAddSources, onAdded })
+    useAddToView(fake.bridge, {
+      viewLayers,
+      onEdited,
+      onAddSources,
+      onAdded,
+      onRelinked
+    })
   );
-  return { fake, onEdited, onAddSources, onAdded, addToView: result.current };
+  return {
+    fake,
+    onEdited,
+    onAddSources,
+    onAdded,
+    onRelinked,
+    addToView: result.current
+  };
 }
 
 describe('useAddToView', () => {
@@ -57,7 +74,7 @@ describe('useAddToView', () => {
       ng_state: { layers: [{ name: 'old' }], layout: '4panel' },
       layers: [{ sharing_key: 'k1', layer_index: 0, channel: null, opts: null }]
     });
-    const { fake, onEdited, onAdded, addToView } = setup();
+    const { fake, onEdited, onAdded, onRelinked, addToView } = setup();
     await addToView([ok]);
     expect(fake.bridge.getState()).toEqual({
       layout: 'xy',
@@ -79,7 +96,7 @@ describe('useAddToView', () => {
     const success = vi.spyOn(toast, 'success');
     const { addToView } = setup();
     await addToView([gpb5]);
-    expect(success).toHaveBeenCalledWith('Added 1 channel. Save to keep it.');
+    expect(success).toHaveBeenCalledWith('Added 1 channel.');
     success.mockRestore();
   });
 
@@ -148,11 +165,13 @@ describe('useAddToView', () => {
       },
       layers: [{ sharing_key: 'k1', layer_index: 0, channel: null, opts: null }]
     });
-    const { fake, onEdited, addToView } = setup(
+    const { fake, onEdited, onRelinked, addToView } = setup(
       { layers: [{ name: 'ok.zarr', source: 'http://x/DEAD/ok.zarr|zarr2:' }] },
       [brokenRow]
     );
     await addToView([ok]);
+    // The relink bumped state_version: adopt it before the edit is written.
+    expect(onRelinked).toHaveBeenCalledTimes(1);
     expect(fake.bridge.getState().layers).toEqual([
       { name: 'ok.zarr', source: 'http://x/k1/ok.zarr|zarr2:' },
       {
@@ -190,7 +209,8 @@ describe('useAddToView', () => {
         viewLayers: [],
         onEdited,
         onAddSources,
-        onAdded
+        onAdded,
+        onRelinked: vi.fn()
       })
     );
     const pending = result.current([ok]);

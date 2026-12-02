@@ -36,6 +36,18 @@ describe('InlineNameEditor', () => {
     expect(screen.getByText('Old')).toBeInTheDocument();
   });
 
+  it('marks the body while the input has focus, so iframes go inert', async () => {
+    render(<InlineNameEditor label="view name" onSave={vi.fn()} value="Old" />);
+    await userEvent.click(screen.getByLabelText('Edit view name'));
+    expect(document.body).toHaveAttribute('data-inline-editing');
+    await userEvent.tab();
+    expect(document.body).not.toHaveAttribute('data-inline-editing');
+    await userEvent.click(screen.getByRole('textbox'));
+    expect(document.body).toHaveAttribute('data-inline-editing');
+    await userEvent.keyboard('{Escape}');
+    expect(document.body).not.toHaveAttribute('data-inline-editing');
+  });
+
   it('disables Cancel while a save is in flight', async () => {
     const onSave = vi.fn(() => new Promise<void>(() => {})); // never resolves
     render(<InlineNameEditor label="view name" onSave={onSave} value="Old" />);

@@ -221,6 +221,8 @@ const AppComponent = () => {
             />
             <Route element={<AppLaunch />} path="relaunch/:owner/:repo" />
           </Route>
+          {/* Browser-only drafts are gone: an old draft link has nothing to show. */}
+          <Route element={<Navigate replace to="/ngviews" />} path="view/new" />
           <Route
             element={
               <RequireAuth>
@@ -228,6 +230,14 @@ const AppComponent = () => {
               </RequireAuth>
             }
             path="view/:readKey"
+          />
+          <Route
+            element={
+              <RequireAuth>
+                <NeuroglancerView snapshot />
+              </RequireAuth>
+            }
+            path="snapshot/:snapshotKey"
           />
         </Route>
       </Routes>
