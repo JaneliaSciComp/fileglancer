@@ -196,6 +196,38 @@ describe('viewQueries', () => {
       ]);
     });
 
+    it('moves the written View to the top of the cached list', async () => {
+      const saved = {
+        short_key: 'k1',
+        read_key: 'r1',
+        updated_at: '2026-12-02T00:00:00'
+      };
+      sendFetchRequest.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => saved
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } }
+      });
+      const k2 = { short_key: 'k2', updated_at: '2026-12-01T00:00:00' };
+      client.setQueryData(viewQueryKeys.list(), [
+        k2,
+        { short_key: 'k1', updated_at: '2026-11-01T00:00:00' }
+      ]);
+      const { result } = renderHook(() => useUpdateViewMutation(), {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        )
+      });
+      await result.current.mutateAsync({
+        short_key: 'k1',
+        ng_state: {},
+        state_version: 3
+      });
+      expect(client.getQueryData(viewQueryKeys.list())).toEqual([saved, k2]);
+    });
+
     it('throws StaleViewError on 409', async () => {
       sendFetchRequest.mockResolvedValue({
         ok: false,

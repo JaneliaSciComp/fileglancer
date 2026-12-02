@@ -484,7 +484,12 @@ export function useRemoveViewSourcesMutation(): UseMutationResult<
  */
 function setCachedView(queryClient: QueryClient, view: View) {
   queryClient.setQueryData<View[]>(viewQueryKeys.list(), old =>
-    old?.map(v => (v.short_key === view.short_key ? view : v))
+    // Re-sort: the write bumped updated_at, and the list is newest first
+    old
+      ? sortViewsByDate(
+          old.map(v => (v.short_key === view.short_key ? view : v))
+        )
+      : old
   );
   queryClient.setQueryData(viewQueryKeys.state(view.read_key), view.ng_state);
 }
