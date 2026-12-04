@@ -18,6 +18,7 @@ import {
 } from '@/utils/pathHandling';
 import useCopyTooltip from './useCopyTooltip';
 import type { OpenWithToolUrls, PendingToolKey } from '@/hooks/useZarrMetadata';
+import { failPendingTab, openPendingTab } from '@/utils/pendingTab';
 
 const VALID_URL_PREFIX_RE = /^[A-Za-z0-9\-._~/!@$&'()*+,;:=%]+$/;
 
@@ -176,7 +177,9 @@ export default function useDataToolLinks(
   };
 
   const submitDataLink = async (
-    request: NonNullable<ReturnType<typeof prepareDataLink>>
+    request: NonNullable<ReturnType<typeof prepareDataLink>>,
+    // The pre-opened viewer tab, if any, to show a failure in.
+    tab?: Window | null
   ): Promise<boolean> => {
     try {
       await createProxiedPathMutation.mutateAsync(request);
@@ -187,6 +190,7 @@ export default function useDataToolLinks(
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown error';
       toast.error(`Error creating data link: ${errorMessage}`);
+      failPendingTab(tab, `Error creating data link: ${errorMessage}`);
       return false;
     }
   };
@@ -232,7 +236,7 @@ export default function useDataToolLinks(
           link.click();
           document.body.removeChild(link);
         } else {
-          tab?.close();
+          failPendingTab(tab, 'URL not available');
           toast.error('URL not available');
         }
       }
@@ -273,18 +277,17 @@ export default function useDataToolLinks(
     // Open the tab now, while the click's user activation is still fresh:
     // creating the data link (worker validation, refetch) can outlast it and
     // get the popup blocked. Falls back to an anchor click if blocked anyway.
-    const tab = toolKey === 'copy' ? null : window.open('', '_blank');
+    const tab = toolKey === 'copy' ? null : openPendingTab();
     if (tab) {
       tab.opener = null;
     }
 
     creatingRef.current = true;
-    const success = await submitDataLink(request).finally(() => {
+    const success = await submitDataLink(request, tab).finally(() => {
       creatingRef.current = false;
     });
     if (!success) {
       // If link creation fails, exit immediately without waiting or showing navigation error
-      tab?.close();
       return;
     }
 
@@ -305,10 +308,12 @@ export default function useDataToolLinks(
     }
 
     if (attempts >= maxAttempts) {
-      tab?.close();
-      toast.error(
-        `${toolKey === 'copy' ? 'Error copying data link' : `Error navigating to ${toolKey}`}`
-      );
+      const message =
+        toolKey === 'copy'
+          ? 'Error copying data link'
+          : `Error navigating to ${toolKey}`;
+      failPendingTab(tab, message);
+      toast.error(message);
     }
   };
 
