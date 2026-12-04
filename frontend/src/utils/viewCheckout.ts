@@ -132,13 +132,20 @@ async function generateStateForDataset(
         : state;
     }
     const { metadata } = probe;
+    const pasteUrlState = () =>
+      decodeState(
+        generateNeuroglancerStateForDataURL(ds.url, metadata.zarrVersion)
+      );
     const multiscale = sourceOnly ? undefined : metadata.multiscales?.[0];
-    const layerType =
-      multiscale && !prefs.disableHeuristicalLayerTypeDetection
-        ? await inferLayerType(ds.url)
-        : 'image';
-    const encoded = multiscale
-      ? generateNeuroglancerStateForOmeZarr(
+    if (!multiscale) {
+      return pasteUrlState();
+    }
+    try {
+      const layerType = prefs.disableHeuristicalLayerTypeDetection
+        ? 'image'
+        : await inferLayerType(ds.url);
+      return decodeState(
+        generateNeuroglancerStateForOmeZarr(
           ds.url,
           metadata.zarrVersion,
           layerType,
@@ -148,8 +155,13 @@ async function generateStateForDataset(
           metadata.omero,
           prefs.useLegacyMultichannelApproach || ds.channel !== undefined
         )
-      : generateNeuroglancerStateForDataURL(ds.url, metadata.zarrVersion);
-    return decodeState(encoded);
+      );
+    } catch (error) {
+      // Same fallback as the standalone button: the layer Neuroglancer makes
+      // from a pasted URL, so the dataset still gets a layer to try.
+      log.error(`Failed to generate Neuroglancer state for ${ds.url}`, error);
+      return pasteUrlState();
+    }
   } catch (error) {
     log.error(`Failed to generate Neuroglancer state for ${ds.url}`, error);
     return null;
