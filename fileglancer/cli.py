@@ -166,7 +166,7 @@ def cli():
               help='SSL version to use.')
 @click.option('--ssl-cert-reqs', default=None, type=int,
               help='Whether client certificate is required.')
-@click.option('--ssl-ciphers', default='TLSv3', show_default=True,
+@click.option('--ssl-ciphers', default='TLSv1', show_default=True,
               help='Ciphers to use.')
 @click.option('--timeout-keep-alive', default=5, show_default=True, type=int,
               help='Close Keep-Alive connections if no new data is received within this timeout.')
