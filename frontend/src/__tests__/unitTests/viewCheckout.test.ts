@@ -321,13 +321,16 @@ describe('buildViewState', () => {
     ]);
   });
 
-  it('skips a dataset whose OME generation throws after a successful probe', async () => {
+  it('falls back to the paste-URL layer when OME generation throws', async () => {
     // The probe succeeds (OME metadata loads), but state generation itself
-    // throws (e.g. a malformed multiscale) — that dataset should be skipped,
-    // not abort the whole checkout.
+    // throws (e.g. a malformed multiscale). Like the standalone button, the
+    // dataset still gets the layer Neuroglancer makes from a pasted URL.
     (generateNeuroglancerStateForOmeZarr as any).mockImplementationOnce(() => {
       throw new Error('bad multiscale');
     });
+    (generateNeuroglancerStateForDataURL as any).mockReturnValue(
+      encoded({ layers: [{ name: 'a', source: 'a|zarr2:', type: 'new' }] })
+    );
     const { ng_state, layers } = await buildViewState([
       {
         url: 'a',
@@ -346,17 +349,17 @@ describe('buildViewState', () => {
         label: 'B'
       }
     ]);
-    expect((ng_state as any).layers).toHaveLength(1);
-    expect(layers[0]).toEqual({
-      sharing_key: 'kb',
-      layer_index: 0,
-      channel: null,
-      opts: null
-    });
-    expect(layers[1]).toMatchObject({
-      sharing_key: 'ka',
-      opts: { unsupported: true }
-    });
+    expect(generateNeuroglancerStateForDataURL).toHaveBeenCalledWith('a', 2);
+    expect((ng_state as any).layers).toEqual([
+      { name: 'a', source: 'a|zarr2:', type: 'new', archived: false },
+      { name: 'b-L0', type: 'image', archived: false }
+    ]);
+    // The fallback state has no dimensions; the generated one supplies them.
+    expect(ng_state.dimensions).toEqual({ x: [1, 'm'] });
+    expect(layers).toEqual([
+      { sharing_key: 'ka', layer_index: 0, channel: null, opts: null },
+      { sharing_key: 'kb', layer_index: 1, channel: null, opts: null }
+    ]);
   });
 
   it('selects the layer at the requested channel index', async () => {
