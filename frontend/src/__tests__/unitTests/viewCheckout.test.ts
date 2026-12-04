@@ -512,6 +512,29 @@ describe('buildViewState', () => {
     expect(layers.map(l => l.channel)).toEqual(['DAPI', 'GFP', null]);
   });
 
+  it('adds the paste-URL fallback layer once for several channel entries', async () => {
+    (generateNeuroglancerStateForOmeZarr as any).mockImplementation(() => {
+      throw new Error('bad multiscale');
+    });
+    (generateNeuroglancerStateForDataURL as any).mockReturnValue(
+      encoded({ layers: [{ name: 'a', source: 'a|zarr2:', type: 'new' }] })
+    );
+    const entry = {
+      url: 'a',
+      sharing_key: 'ka',
+      url_prefix: 'a',
+      fsp_name: 'f',
+      path: '/a',
+      label: 'A'
+    };
+    const { ng_state, layers } = await buildViewState([
+      { ...entry, channel: 'DAPI', channelIndex: 0 },
+      { ...entry, channel: 'GFP', channelIndex: 1 }
+    ]);
+    expect((ng_state as any).layers.map((l: any) => l.name)).toEqual(['a']);
+    expect(layers).toHaveLength(1);
+  });
+
   it("keeps a dataset's label layers shown past index 4", async () => {
     (generateNeuroglancerStateForOmeZarr as any).mockImplementation(() =>
       encoded({

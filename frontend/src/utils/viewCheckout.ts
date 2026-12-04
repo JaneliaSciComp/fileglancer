@@ -228,6 +228,9 @@ export async function buildViewState(
   const unsupported: ResolvedCheckoutDataset[] = [];
   let base: NgState | null = null;
   const taken = new Set<string>();
+  // Entries of one dataset share its cached state. When an entry falls back
+  // to every layer (the paste-URL state has one), add each layer only once.
+  const emitted = new Set<NgLayer>();
   // Labels go after a dataset's last channel entry, as in the no-channel order.
   const lastEntry = new Map(datasets.map(ds => [ds.url, ds]));
 
@@ -256,6 +259,10 @@ export async function buildViewState(
     }
     const withLabels = lastEntry.get(ds.url) === ds;
     for (const layer of selectLayers(state, ds.channelIndex, withLabels)) {
+      if (emitted.has(layer)) {
+        continue;
+      }
+      emitted.add(layer);
       const layer_index = combinedLayers.length;
       // Datasets can share layer names (e.g. two with a "DAPI" channel).
       const name = uniqueName(layer.name ?? 'layer', taken);
