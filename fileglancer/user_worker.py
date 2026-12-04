@@ -1122,7 +1122,11 @@ def _action_poll(request: dict, ctx: WorkerContext) -> dict:
 def _action_reconnect(request: dict, ctx: WorkerContext) -> dict:
     """Reconnect to existing jobs via py-cluster-api."""
     executor = _get_executor(request)
-    reconnected = _run_async(executor.reconnect())
+    try:
+        reconnected = _run_async(executor.reconnect())
+    except NotImplementedError:
+        # e.g. the local executor: its jobs die with the process that ran them
+        return {"jobs": {}}
 
     jobs = {}
     for record in reconnected:
