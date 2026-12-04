@@ -2529,3 +2529,19 @@ def test_get_file_content_multi_range_returns_full_body(test_client, temp_dir):
         f.write("0123456789")
     response = test_client.get("/api/content/tempdir?subpath=multi.txt", headers={"Range": "bytes=0-1,3-4"})
     assert response.status_code == 200 and response.content == b"0123456789"
+
+
+def test_cli_mode_actions_run_off_the_event_loop(test_client, monkeypatch):
+    """In-process handlers block on file I/O, so they must not hold the event loop."""
+    import asyncio
+    from fileglancer import user_worker
+
+    def handler(request, ctx):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return {"on_event_loop": False}
+        return {"on_event_loop": True}
+
+    monkeypatch.setitem(user_worker._ACTIONS, "get_profile", handler)
+    assert test_client.get("/api/profile").json() == {"on_event_loop": False}

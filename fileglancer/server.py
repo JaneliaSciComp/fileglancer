@@ -506,7 +506,9 @@ def create_app(settings):
             request = prepare_worker_request(
                 {"action": action, **kwargs}, settings.db_url)
             try:
-                result = handler(request, ctx)
+                # Off the event loop: handlers block on file I/O, and a
+                # browser fetches many files (e.g. Zarr chunks) at once.
+                result = await asyncio.to_thread(handler, request, ctx)
             except Exception as e:
                 logger.exception(f"Action handler error for {username} action={action}: {e}")
                 raise HTTPException(status_code=500, detail=str(e))
