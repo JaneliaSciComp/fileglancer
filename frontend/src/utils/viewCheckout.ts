@@ -168,16 +168,38 @@ async function generateStateForDataset(
   }
 }
 
+// The generator appends a dataset's OME-NGFF label images after its channel
+// layers. Channel layers can be segmentations too, so match on the source:
+// `/labels/` after the zarr scheme, not in the dataset's own path.
+export function isLabelLayer(layer: NgLayer): boolean {
+  return (
+    layer.type === 'segmentation' &&
+    /\|zarr[23]:\/labels\//.test(JSON.stringify(layer.source) ?? '')
+  );
+}
+
 // With a channel selection, checkout forces the per-channel layer path, so
 // layers are in c-axis index order; pick the selected channel's layer by
-// index. No channel → keep every layer the dataset produced.
-function selectLayers(state: NgState, channelIndex?: number): NgLayer[] {
+// index. `withLabels` adds the dataset's label layers after it; the caller
+// sets it for one channel entry per dataset. No channel → keep every layer
+// the dataset produced.
+function selectLayers(
+  state: NgState,
+  channelIndex: number | undefined,
+  withLabels: boolean
+): NgLayer[] {
   const layers = state.layers ?? [];
   if (channelIndex === undefined) {
     return layers;
   }
   const picked = layers[channelIndex];
-  return picked ? [picked] : layers;
+  if (!picked) {
+    return layers;
+  }
+  const labels = withLabels
+    ? layers.filter(l => l !== picked && isLabelLayer(l))
+    : [];
+  return [picked, ...labels];
 }
 
 // ponytail: merge per-dataset generated states instead of refactoring the
@@ -206,6 +228,11 @@ export async function buildViewState(
   const unsupported: ResolvedCheckoutDataset[] = [];
   let base: NgState | null = null;
   const taken = new Set<string>();
+  // Entries of one dataset share its cached state. When an entry falls back
+  // to every layer (the paste-URL state has one), add each layer only once.
+  const emitted = new Set<NgLayer>();
+  // Labels go after a dataset's last channel entry, as in the no-channel order.
+  const lastEntry = new Map(datasets.map(ds => [ds.url, ds]));
 
   // Every channel entry of a dataset generates the same state; generate it
   // once per dataset and layer path, then slice it per entry. All datasets
@@ -230,7 +257,12 @@ export async function buildViewState(
     if (!base || (!base.dimensions && state.dimensions)) {
       base = state;
     }
-    for (const layer of selectLayers(state, ds.channelIndex)) {
+    const withLabels = lastEntry.get(ds.url) === ds;
+    for (const layer of selectLayers(state, ds.channelIndex, withLabels)) {
+      if (emitted.has(layer)) {
+        continue;
+      }
+      emitted.add(layer);
       const layer_index = combinedLayers.length;
       // Datasets can share layer names (e.g. two with a "DAPI" channel).
       const name = uniqueName(layer.name ?? 'layer', taken);
@@ -243,7 +275,7 @@ export async function buildViewState(
       viewLayers.push({
         sharing_key: ds.sharing_key,
         layer_index,
-        channel: ds.channel ?? null,
+        channel: isLabelLayer(layer) ? null : (ds.channel ?? null),
         opts: null
       });
     }
@@ -290,7 +322,9 @@ function uniqueName(name: string, taken: Set<string>): string {
 
 // Adds layers to an existing View's state. The View keeps its dimensions,
 // layout and selected layer. Added layers start archived by the same rule
-// as checkout, unless `shown` asks for them to stay visible.
+// as checkout, unless `shown` asks for them to stay visible. Adding a channel
+// regenerates its dataset's label layers; those already in the View are
+// skipped.
 export function appendLayers(
   current: NgState,
   added: NgLayer[],
@@ -300,7 +334,11 @@ export function appendLayers(
   const taken = new Set(
     layers.map(l => l.name).filter((n): n is string => typeof n === 'string')
   );
+  const labelUrls = new Set(layers.filter(isLabelLayer).flatMap(sourceUrls));
   for (const layer of added) {
+    if (isLabelLayer(layer) && sourceUrls(layer).some(u => labelUrls.has(u))) {
+      continue;
+    }
     const name = uniqueName(layer.name ?? 'layer', taken);
     taken.add(name);
     layers.push({
@@ -348,6 +386,15 @@ function mapSourceUrls(source: unknown, fix: (url: string) => string): unknown {
     return { ...source, url: fix((source as { url: string }).url) };
   }
   return source;
+}
+
+function sourceUrls(layer: NgLayer): string[] {
+  const urls: string[] = [];
+  mapSourceUrls(layer.source, url => {
+    urls.push(url);
+    return url;
+  });
+  return urls;
 }
 
 /** Whether any of the layer's sources uses `segment` (ngstate.layer_uses_segment). */
