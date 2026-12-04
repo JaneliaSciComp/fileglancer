@@ -168,16 +168,38 @@ async function generateStateForDataset(
   }
 }
 
+// The generator appends a dataset's OME-NGFF label images after its channel
+// layers. Channel layers can be segmentations too, so match on the source:
+// `/labels/` after the zarr scheme, not in the dataset's own path.
+export function isLabelLayer(layer: NgLayer): boolean {
+  return (
+    layer.type === 'segmentation' &&
+    /\|zarr[23]:\/labels\//.test(JSON.stringify(layer.source) ?? '')
+  );
+}
+
 // With a channel selection, checkout forces the per-channel layer path, so
 // layers are in c-axis index order; pick the selected channel's layer by
-// index. No channel → keep every layer the dataset produced.
-function selectLayers(state: NgState, channelIndex?: number): NgLayer[] {
+// index. `withLabels` adds the dataset's label layers after it; the caller
+// sets it for one channel entry per dataset. No channel → keep every layer
+// the dataset produced.
+function selectLayers(
+  state: NgState,
+  channelIndex: number | undefined,
+  withLabels: boolean
+): NgLayer[] {
   const layers = state.layers ?? [];
   if (channelIndex === undefined) {
     return layers;
   }
   const picked = layers[channelIndex];
-  return picked ? [picked] : layers;
+  if (!picked) {
+    return layers;
+  }
+  const labels = withLabels
+    ? layers.filter(l => l !== picked && isLabelLayer(l))
+    : [];
+  return [picked, ...labels];
 }
 
 // ponytail: merge per-dataset generated states instead of refactoring the
@@ -206,6 +228,8 @@ export async function buildViewState(
   const unsupported: ResolvedCheckoutDataset[] = [];
   let base: NgState | null = null;
   const taken = new Set<string>();
+  // Labels go after a dataset's last channel entry, as in the no-channel order.
+  const lastEntry = new Map(datasets.map(ds => [ds.url, ds]));
 
   // Every channel entry of a dataset generates the same state; generate it
   // once per dataset and layer path, then slice it per entry. All datasets
@@ -230,7 +254,8 @@ export async function buildViewState(
     if (!base || (!base.dimensions && state.dimensions)) {
       base = state;
     }
-    for (const layer of selectLayers(state, ds.channelIndex)) {
+    const withLabels = lastEntry.get(ds.url) === ds;
+    for (const layer of selectLayers(state, ds.channelIndex, withLabels)) {
       const layer_index = combinedLayers.length;
       // Datasets can share layer names (e.g. two with a "DAPI" channel).
       const name = uniqueName(layer.name ?? 'layer', taken);
@@ -243,7 +268,7 @@ export async function buildViewState(
       viewLayers.push({
         sharing_key: ds.sharing_key,
         layer_index,
-        channel: ds.channel ?? null,
+        channel: isLabelLayer(layer) ? null : (ds.channel ?? null),
         opts: null
       });
     }
