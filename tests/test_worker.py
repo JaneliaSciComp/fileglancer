@@ -297,6 +297,14 @@ class TestCancelAction:
         )
         assert result == {"status": "ok"}
 
+    def test_local_reconnect_is_a_noop(self):
+        """The local executor can't reconnect; that's not an error."""
+        from fileglancer.user_worker import _action_reconnect
+
+        result = _action_reconnect(
+            {"cluster_config": {"executor": "local"}}, self._ctx())
+        assert result == {"jobs": {}}
+
 
 class TestIPCProtocol:
     """Test the length-prefixed JSON wire protocol."""
