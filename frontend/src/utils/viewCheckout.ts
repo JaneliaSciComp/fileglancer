@@ -322,7 +322,9 @@ function uniqueName(name: string, taken: Set<string>): string {
 
 // Adds layers to an existing View's state. The View keeps its dimensions,
 // layout and selected layer. Added layers start archived by the same rule
-// as checkout, unless `shown` asks for them to stay visible.
+// as checkout, unless `shown` asks for them to stay visible. Adding a channel
+// regenerates its dataset's label layers; those already in the View are
+// skipped.
 export function appendLayers(
   current: NgState,
   added: NgLayer[],
@@ -332,7 +334,11 @@ export function appendLayers(
   const taken = new Set(
     layers.map(l => l.name).filter((n): n is string => typeof n === 'string')
   );
+  const labelUrls = new Set(layers.filter(isLabelLayer).flatMap(sourceUrls));
   for (const layer of added) {
+    if (isLabelLayer(layer) && sourceUrls(layer).some(u => labelUrls.has(u))) {
+      continue;
+    }
     const name = uniqueName(layer.name ?? 'layer', taken);
     taken.add(name);
     layers.push({
@@ -395,6 +401,15 @@ function mapSourceUrls(source: unknown, fix: (url: string) => string): unknown {
     return { ...source, url: fix((source as { url: string }).url) };
   }
   return source;
+}
+
+function sourceUrls(layer: NgLayer): string[] {
+  const urls: string[] = [];
+  mapSourceUrls(layer.source, url => {
+    urls.push(url);
+    return url;
+  });
+  return urls;
 }
 
 /** Whether any of the layer's sources uses `segment` (ngstate.layer_uses_segment). */

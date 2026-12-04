@@ -637,6 +637,24 @@ describe('appendLayers', () => {
     expect(current.layers).toHaveLength(1); // input not mutated
   });
 
+  it('skips an added label layer that is already in the View', () => {
+    const label = (name: string) => ({
+      name,
+      type: 'segmentation',
+      source: `zarr://a/|zarr2:/labels/${name}`
+    });
+    const merged = appendLayers(
+      { layers: [{ name: 'DAPI' }, label('cells')] },
+      [{ name: 'GFP' }, label('cells'), label('nuclei')]
+    );
+    expect(merged.layers?.map(l => l.name)).toEqual([
+      'DAPI',
+      'cells',
+      'GFP',
+      'nuclei'
+    ]);
+  });
+
   it('de-duplicates names against existing and added layers', () => {
     const merged = appendLayers(
       { layers: [{ name: 'a' }, { name: 'a (2)' }] },
