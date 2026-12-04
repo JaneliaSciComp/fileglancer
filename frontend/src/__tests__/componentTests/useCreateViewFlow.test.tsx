@@ -55,10 +55,18 @@ function Harness({ apiRef }: { apiRef: { current: FlowApi | null } }) {
 }
 
 // The pre-opened tab the draft is handed to.
-let tab: { location: { href: string }; close: ReturnType<typeof vi.fn> };
+let tab: {
+  location: { href: string };
+  close: ReturnType<typeof vi.fn>;
+  document: Document;
+};
 beforeEach(() => {
   localStorage.clear();
-  tab = { location: { href: '' }, close: vi.fn() };
+  tab = {
+    location: { href: '' },
+    close: vi.fn(),
+    document: document.implementation.createHTMLDocument()
+  };
   vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
   checkout
     .mockReset()
@@ -186,7 +194,9 @@ describe('useCreateViewFlow draft', () => {
     });
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('No layers'));
-    expect(tab.close).toHaveBeenCalled();
+    // The user is looking at the new tab: the error shows there too.
+    expect(tab.close).not.toHaveBeenCalled();
+    expect(tab.document.body.textContent).toContain('No layers');
     expect(tab.location.href).toBe('');
     expect(navigate).not.toHaveBeenCalled();
   });
