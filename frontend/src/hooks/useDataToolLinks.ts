@@ -218,9 +218,17 @@ export default function useDataToolLinks(
       } else if (toolKey) {
         const navigationUrl = urls[toolKey];
 
-        if (navigationUrl && tab && !tab.closed) {
+        if (
+          navigationUrl &&
+          tab &&
+          !tab.closed &&
+          opensInNewTab(navigationUrl)
+        ) {
           tab.location.href = navigationUrl;
         } else if (navigationUrl) {
+          // A desktop app link never navigates the pre-opened tab, which
+          // would be left on its loading page: open it from this tab instead.
+          tab?.close();
           // Also the fallback when the user closed the pre-opened tab:
           // setting location on a closed window is a silent no-op.
           // Create anchor element and simulate click to open URL

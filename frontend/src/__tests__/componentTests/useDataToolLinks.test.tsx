@@ -163,6 +163,38 @@ describe('useDataToolLinks viewer click without a data link', () => {
     anchorClick.mockRestore();
   });
 
+  it('closes the pre-opened tab and opens a desktop app link from this tab', async () => {
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const apiRef: { current: Api | null } = { current: null };
+    const { rerender } = render(
+      <Harness apiRef={apiRef} urls={{ copy: '', fiji: '' }} />
+    );
+
+    let done: Promise<void>;
+    act(() => {
+      done = apiRef.current!.handleToolClick('fiji');
+    });
+    await act(async () => {
+      resolveCreate({});
+    });
+    currentDirLink = { url: URLS.copy };
+    rerender(
+      <Harness
+        apiRef={apiRef}
+        urls={{ copy: URLS.copy, fiji: 'fiji://open?url=x' }}
+      />
+    );
+    await act(async () => {
+      await done;
+    });
+    expect(tab.location.href).toBe('');
+    expect(tab.close).toHaveBeenCalledOnce();
+    expect(anchorClick).toHaveBeenCalledOnce();
+    anchorClick.mockRestore();
+  });
+
   it('ignores a second click while the first is still creating the link', async () => {
     const apiRef: { current: Api | null } = { current: null };
     render(<Harness apiRef={apiRef} urls={{ copy: '', neuroglancer: '' }} />);
