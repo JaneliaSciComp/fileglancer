@@ -476,6 +476,42 @@ describe('buildViewState', () => {
     expect(layers[0].localPosition).toEqual([0]);
     expect(layers[1].localPosition).toEqual([2]);
   });
+  it("keeps a dataset's label layers once when channels are selected", async () => {
+    (generateNeuroglancerStateForOmeZarr as any).mockReturnValue(
+      encoded({
+        layers: [
+          // A label image checked out on its own: `/labels/` in its path.
+          { name: 'DAPI', type: 'segmentation', source: 'x/labels/a/|zarr2:' },
+          { name: 'GFP', type: 'segmentation', source: 'x/labels/a/|zarr2:' },
+          {
+            name: 'cells',
+            type: 'segmentation',
+            source: 'x/labels/a/|zarr2:/labels/cells'
+          }
+        ]
+      })
+    );
+    const entry = {
+      url: 'a',
+      sharing_key: 'ka',
+      url_prefix: 'a',
+      fsp_name: 'f',
+      path: '/a',
+      label: 'A'
+    };
+    const { ng_state, layers } = await buildViewState([
+      { ...entry, channel: 'DAPI', channelIndex: 0 },
+      { ...entry, channel: 'GFP', channelIndex: 1 }
+    ]);
+    expect((ng_state as any).layers.map((l: any) => l.name)).toEqual([
+      'DAPI',
+      'GFP',
+      'cells'
+    ]);
+    // A label layer is not one of the dataset's channels.
+    expect(layers.map(l => l.channel)).toEqual(['DAPI', 'GFP', null]);
+  });
+
   it("keeps a dataset's label layers shown past index 4", async () => {
     (generateNeuroglancerStateForOmeZarr as any).mockImplementation(() =>
       encoded({
