@@ -14231,7 +14231,7 @@ packages:
   - pytest-html==4.2.0 ; extra == 'test'
   - pytest==9.2.0 ; extra == 'test'
   - requests-mock==1.12.1 ; extra == 'test'
-  - zarrbridge>=0.1.1 ; extra == 'zarrbridge'
+  - zarrbridge>=0.2.0 ; extra == 'zarrbridge'
   requires_python: '>=3.12.0'
 - pypi: https://files.pythonhosted.org/packages/04/9d/a2dacd23457bf3ac7676c9956d7d0fd45934fa424a9e54866b5f9256e411/imagecodecs-2026.11.11-cp312-abi3-manylinux_2_28_aarch64.whl
   name: imagecodecs
