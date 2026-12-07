@@ -372,6 +372,7 @@ export default function FileBrowser({
           availableZarrVersions={availableZarrVersions}
           fspName={fileQuery.data?.currentFileSharePath?.name ?? ''}
           incompatibleViewers={incompatibleViewers}
+          isVirtualZarr={isVirtualZarr}
           layerType={layerType}
           mainPanelWidth={mainPanelWidth}
           openWithToolUrls={openWithToolUrls}
