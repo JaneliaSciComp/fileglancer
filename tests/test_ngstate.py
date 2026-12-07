@@ -41,6 +41,19 @@ def test_segment_quotes_prefix_like_convert_proxied_path():
     assert data_link_segment("K", "custom/prefix") == "/K/custom/prefix"
 
 
+def test_segment_encodes_a_stored_encoded_prefix_once():
+    assert data_link_segment("K", "my%20data") == "/K/my%20data"
+    assert data_link_segment("K", "100%") == "/K/100%25"
+
+
+def test_segment_matches_links_saved_double_encoded():
+    seg = data_link_segment("K", "my%20data")
+    for url in (f"{PROXY}/K/my%20data/0", f"{PROXY}/K/my%2520data/0"):
+        assert layer_uses_segment({"source": url}, seg)
+        assert rewrite_layer_segment({"source": url}, seg, "/NEW/x") == {"source": f"{PROXY}/NEW/x/0"}
+    assert not layer_uses_segment({"source": f"{PROXY}/K/my%2525data"}, seg)
+
+
 def test_rewrite_replaces_whole_segment_in_all_source_shapes():
     old, new = data_link_segment("OLD", "custom/prefix"), data_link_segment("NEW", "img.zarr")
     layer = {
