@@ -30,6 +30,7 @@ import {
   appendLayers,
   buildViewState as buildViewStateImpl,
   dataLinkSegment,
+  layerUsesSegment,
   rewriteDataLinkSegment,
   probeDataset
 } from '@/utils/viewCheckout';
@@ -645,6 +646,24 @@ describe('dataLinkSegment', () => {
     expect(dataLinkSegment('K', "a b/c(1)!'*.zarr")).toBe(
       '/K/a%20b/c%281%29%21%27%2A.zarr'
     );
+  });
+
+  it('encodes a stored percent-encoded prefix once', () => {
+    expect(dataLinkSegment('K', 'my%20data')).toBe('/K/my%20data');
+    expect(dataLinkSegment('K', '100%')).toBe('/K/100%25');
+  });
+
+  it('matches links saved double-encoded', () => {
+    const segment = dataLinkSegment('K', 'my%20data');
+    for (const source of [
+      'https://p/K/my%20data/0',
+      'https://p/K/my%2520data/0'
+    ]) {
+      expect(layerUsesSegment({ source }, segment)).toBe(true);
+    }
+    expect(
+      layerUsesSegment({ source: 'https://p/K/my%2525data' }, segment)
+    ).toBe(false);
   });
 });
 

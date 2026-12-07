@@ -2125,6 +2125,7 @@ def test_bucket_root_lists_names_with_spaces(test_client, temp_dir):
     data = response.json()
     sharing_key, url_prefix = data["sharing_key"], data["url_prefix"]
     assert url_prefix == "my%20data", "link names are stored percent-encoded"
+    assert data["url"].endswith(f"/{sharing_key}/my%20data"), "but encoded only once in the URL"
 
     # The link name reaches the server either as stored or decoded, depending
     # on how far the client unwound the share URL, and both have to list

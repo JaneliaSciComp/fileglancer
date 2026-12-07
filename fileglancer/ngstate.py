@@ -1,7 +1,7 @@
 """Read and rewrite Fileglancer Data Link references inside Neuroglancer
 layer sources.
 
-A Data Link URL is ``{external_proxy_url}/{sharing_key}/{quote(url_prefix)}``
+A Data Link URL is ``{external_proxy_url}/{sharing_key}/{quote_url_prefix(url_prefix)}``
 (see ``_convert_proxied_path`` in server.py). NG layer ``source`` values are a
 string, a ``{"url": ...}`` dict, or a list of either; URLs may carry a
 ``zarr://``-style scheme prefix and a ``|zarr2:``-style pipeline suffix.
@@ -62,18 +62,29 @@ def bucket_source(layer: dict, buckets: Iterable[Tuple[str, str, str]]) -> Optio
     return None
 
 
+def quote_url_prefix(url_prefix: str) -> str:
+    """`url_prefix` as it appears in a Data Link URL. A stored prefix may
+    already be percent-encoded, so decode first to encode exactly once."""
+    return quote(unquote(url_prefix), safe='/')
+
+
 def data_link_segment(sharing_key: str, url_prefix: str) -> str:
-    return f"/{sharing_key}/{quote(url_prefix, safe='/')}"
+    return f"/{sharing_key}/{quote_url_prefix(url_prefix)}"
+
+
+def _segment_pattern(segment: str) -> re.Pattern:
+    # Links saved before prefixes were encoded once carry %25XX for %XX.
+    return re.compile(re.escape(segment).replace('%', '%(?:25)?') + _SEGMENT_END)
 
 
 def layer_uses_segment(layer: dict, segment: str) -> bool:
-    pattern = re.compile(re.escape(segment) + _SEGMENT_END)
+    pattern = _segment_pattern(segment)
     return any(pattern.search(url) for url in _iter_source_urls(layer.get('source')))
 
 
 def rewrite_layer_segment(layer: dict, old_segment: str, new_segment: str) -> dict:
     """Copy of `layer` with every source's `old_segment` replaced."""
-    pattern = re.compile(re.escape(old_segment) + _SEGMENT_END)
+    pattern = _segment_pattern(old_segment)
 
     def fix(source: Any) -> Any:
         if isinstance(source, str):

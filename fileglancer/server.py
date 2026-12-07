@@ -35,7 +35,7 @@ from fileglancer import database as db
 from fileglancer import auth
 from fileglancer import apps as apps_module
 from fileglancer.giturls import canonical_github_url
-from fileglancer.ngstate import bucket_source
+from fileglancer.ngstate import bucket_source, quote_url_prefix
 from fileglancer.model import *
 from fileglancer.settings import get_settings
 from fileglancer.issues import create_jira_ticket, get_jira_ticket_details, delete_jira_ticket
@@ -208,7 +208,7 @@ def _convert_external_bucket(db_bucket: db.ExternalBucketDB) -> ExternalBucket:
 
 def _convert_proxied_path(db_path: db.ProxiedPathDB, proxy_url: str) -> ProxiedPath:
     """Convert a database ProxiedPathDB model to a Pydantic ProxiedPath model."""
-    url = f"{proxy_url}/{db_path.sharing_key}/{quote(db_path.url_prefix, safe='/')}"
+    url = f"{proxy_url}/{db_path.sharing_key}/{quote_url_prefix(db_path.url_prefix)}"
     return ProxiedPath(
         id=db_path.id,
         username=db_path.username,
