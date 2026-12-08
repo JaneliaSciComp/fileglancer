@@ -2125,6 +2125,7 @@ def test_bucket_root_lists_names_with_spaces(test_client, temp_dir):
     data = response.json()
     sharing_key, url_prefix = data["sharing_key"], data["url_prefix"]
     assert url_prefix == "my%20data", "link names are stored percent-encoded"
+    assert data["url"].endswith(f"/{sharing_key}/my%20data"), "but encoded only once in the URL"
 
     # The link name reaches the server either as stored or decoded, depending
     # on how far the client unwound the share URL, and both have to list
@@ -2603,3 +2604,19 @@ def test_ngview_resolves_view_snapshot_key(test_client):
     body = test_client.get(f"/ngview/{key}").json()
     assert body["title"] == "Cortex \u2013 Fig 3"
     assert test_client.get("/ngview/nope").status_code == 404
+
+
+def test_cli_mode_actions_run_off_the_event_loop(test_client, monkeypatch):
+    """In-process handlers block on file I/O, so they must not hold the event loop."""
+    import asyncio
+    from fileglancer import user_worker
+
+    def handler(request, ctx):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return {"on_event_loop": False}
+        return {"on_event_loop": True}
+
+    monkeypatch.setitem(user_worker._ACTIONS, "get_profile", handler)
+    assert test_client.get("/api/profile").json() == {"on_event_loop": False}

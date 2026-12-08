@@ -195,7 +195,8 @@ describe('useCreateViewFlow', () => {
     });
 
     const input = await screen.findByLabelText('View name');
-    expect(input).toHaveFocus();
+    // The dialog applies initial focus in a later animation frame.
+    await waitFor(() => expect(input).toHaveFocus());
     expect((input as HTMLInputElement).selectionStart).toBe(0);
     expect((input as HTMLInputElement).selectionEnd).toBe('New View'.length);
   });

@@ -22,7 +22,7 @@
 #
 #                       single-user (default)        multi-user
 #   enable_okta_auth    false                        true
-#   use_access_flags    false                        true (run as root)
+#   use_access_flags    false                        true (root supervisor)
 #   login               simple_auth_password         Okta
 #   runs as             the process's own user       each logged-in user
 #   cluster.executor    local or lsf                 lsf
@@ -43,10 +43,22 @@
 
 #
 # Run each user's file access in a worker that switches to that user's OS
-# identity. Requires enable_okta_auth, running as root, and a real scheduler
-# (cluster.executor: lsf).
+# identity. Requires enable_okta_auth, a privileged fileglancer-supervisor,
+# and a real scheduler (cluster.executor: lsf).
 #
 # use_access_flags: false
+
+#
+# How the web app obtains per-user workers. Defaults to external when
+# use_access_flags is true, else embedded.
+#
+# supervisor_mode: external      # external | embedded | inprocess | legacy
+# supervisor_socket: /run/fileglancer/supervisor.sock
+#                                # Socket of the external supervisor; embedded
+#                                # mode derives its own path if unset
+# supervisor_acquire_timeout: 10 # Seconds an acquire may wait for a worker
+# supervisor_embedded_args: []   # Extra flags for the embedded supervisor,
+#                                # e.g. ["--workers-per-user", "2"]
 
 #
 # Password for the single-user login page. When unset, a random one is
@@ -284,6 +296,10 @@
 #                               # env is an allowlist so no server secret leaks
 #                               # to the user; add only non-secret vars your
 #                               # scheduler or tools need. FGC_* is never passed.
+#                               # With an external supervisor, pass
+#                               # --env-passthrough to fileglancer-supervisor
+#                               # instead (this setting only reaches embedded
+#                               # supervisors).
 #   unknown_timeout_hours: 24    # Give up polling a job stuck in UNKNOWN after
 #                               # this many hours and mark it FAILED (the
 #                               # scheduler can no longer report it). 0 disables.

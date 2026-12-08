@@ -300,9 +300,21 @@ export function appendLayers(
   return { ...current, layers };
 }
 
-// Python's quote(s, safe='/'), which the server uses in Data Link URLs.
+// Lenient like Python's unquote: a malformed escape stays as it is.
+function unquote(text: string): string {
+  return text.replace(/(%[0-9A-Fa-f]{2})+/g, run => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
+// The server's ngstate.quote_url_prefix: a stored prefix may already be
+// percent-encoded, so decode first to encode exactly once.
 function quotePrefix(prefix: string): string {
-  return encodeURIComponent(prefix)
+  return encodeURIComponent(unquote(prefix))
     .replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
     .replace(/%2F/g, '/');
 }
@@ -315,7 +327,10 @@ export function dataLinkSegment(sharingKey: string, urlPrefix: string): string {
 // A segment ends at `/`, `|`, `?`, `#` or the end, so `/K/img.zarr` never
 // matches `/K/img.zarr2` (ngstate._SEGMENT_END on the server).
 function segmentPattern(segment: string, flags?: string): RegExp {
-  const escaped = segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Links saved before prefixes were encoded once carry %25XX for %XX.
+  const escaped = segment
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/%/g, '%(?:25)?');
   return new RegExp(`${escaped}(?=[/|?#]|$)`, flags);
 }
 

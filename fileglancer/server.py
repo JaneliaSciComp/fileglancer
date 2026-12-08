@@ -1,6 +1,7 @@
 import asyncio
 import getpass
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -35,7 +36,7 @@ from fileglancer import database as db
 from fileglancer import auth
 from fileglancer import apps as apps_module
 from fileglancer.giturls import canonical_github_url
-from fileglancer.ngstate import bucket_source
+from fileglancer.ngstate import bucket_source, quote_url_prefix
 from fileglancer.model import *
 from fileglancer.settings import get_settings
 from fileglancer.issues import create_jira_ticket, get_jira_ticket_details, delete_jira_ticket
@@ -46,9 +47,11 @@ from fileglancer.store import ReadStore, StoreError, StoreRedirect, WorkerStore,
 from fileglancer.log import AccessLogMiddleware
 from fileglancer.logconf import configure_logging, disable_uvicorn_access_log
 from fileglancer.worker_pool import (
-    WorkerPool, WorkerError, WorkerDead, prepare_worker_request)
+    LegacyWorkerPool, SupervisedWorkerPool, WorkerError, WorkerDead,
+    prepare_worker_request)
 from fileglancer.user_worker import serialize_job_for_worker
 from fileglancer import sshkeys
+from fileglancer import zarrproxy
 
 from x2s3.utils import get_read_access_acl, get_nosuchbucket_response, get_error_response, generate_request_id, get_list_xml
 
@@ -208,7 +211,7 @@ def _convert_external_bucket(db_bucket: db.ExternalBucketDB) -> ExternalBucket:
 
 def _convert_proxied_path(db_path: db.ProxiedPathDB, proxy_url: str) -> ProxiedPath:
     """Convert a database ProxiedPathDB model to a Pydantic ProxiedPath model."""
-    url = f"{proxy_url}/{db_path.sharing_key}/{quote(db_path.url_prefix, safe='/')}"
+    url = f"{proxy_url}/{db_path.sharing_key}/{quote_url_prefix(db_path.url_prefix)}"
     return ProxiedPath(
         id=db_path.id,
         username=db_path.username,
@@ -460,23 +463,30 @@ def create_app(settings):
     # Define ui_dir for serving static files and SPA
     ui_dir = PathLib(__file__).parent / "ui"
 
-    # Per-user persistent worker pool. Always used in server mode; in CLI mode
-    # actions run directly in-process since the local user is the only user.
+    # Per-user worker dispatch, selected by supervisor_mode:
+    #   external/embedded — lease workers from a (possibly embedded) supervisor
+    #   legacy            — fork+setuid in this process (rollback path)
+    #   inprocess         — run actions directly in this process (debugging)
     # use_access_flags preconditions are validated in the lifespan handler
     # below so failures surface as clean startup errors (not import-time
     # tracebacks that confuse uvicorn's --reload watcher).
-    worker_pool = WorkerPool(settings) if not settings.cli_mode else None
+    if settings.supervisor_mode == "inprocess":
+        worker_pool = None
+    elif settings.supervisor_mode == "legacy":
+        worker_pool = LegacyWorkerPool(settings)
+    else:
+        worker_pool = SupervisedWorkerPool(settings)
 
     async def _worker_exec(username: str, action: str, **kwargs):
         """Dispatch an action to the per-user worker and return the result.
 
-        In server mode dispatches to the persistent worker pool. Workers
-        setuid to the target user iff use_access_flags=True (which requires
-        running as root). Without use_access_flags they run as the parent
-        process's user — useful for debugging the worker code path locally.
+        Workers run as the target user iff use_access_flags=True (which
+        requires a privileged supervisor, or root in legacy mode). Without
+        use_access_flags they run as the server's own user — fine for
+        personal deployments and local debugging of the worker code path.
 
-        In CLI mode (settings.cli_mode=True) the action runs directly in the
-        current process, since CLI is single-user.
+        In in-process mode the action runs directly in the current process,
+        since that mode is single-user.
 
         If the worker opens a file and passes back a file descriptor (e.g.
         open_file, s3_open_object), the response dict will contain a
@@ -487,8 +497,7 @@ def create_app(settings):
         """
         if worker_pool is not None:
             try:
-                worker = await worker_pool.get_worker(username)
-                return await worker.execute(action, **kwargs)
+                return await worker_pool.execute(username, action, **kwargs)
             except WorkerDead as e:
                 logger.error(f"Worker dead for {username}: {e}")
                 raise HTTPException(status_code=503, detail="Service temporarily unavailable")
@@ -497,7 +506,7 @@ def create_app(settings):
                     logger.error(f"Worker error for {username} action={action}: {e}")
                 raise HTTPException(status_code=e.status_code, detail=str(e))
         else:
-            # CLI mode: run action directly in-process (single-user, no setuid)
+            # In-process mode: run action directly (single-user, no setuid)
             from fileglancer.user_worker import _ACTIONS, WorkerContext
             handler = _ACTIONS.get(action)
             if handler is None:
@@ -506,7 +515,9 @@ def create_app(settings):
             request = prepare_worker_request(
                 {"action": action, **kwargs}, settings.db_url)
             try:
-                result = handler(request, ctx)
+                # Off the event loop: handlers block on file I/O, and a
+                # browser fetches many files (e.g. Zarr chunks) at once.
+                result = await asyncio.to_thread(handler, request, ctx)
             except Exception as e:
                 logger.exception(f"Action handler error for {username} action={action}: {e}")
                 raise HTTPException(status_code=500, detail=str(e))
@@ -541,6 +552,103 @@ def create_app(settings):
         if enforce_endpoint and store.endpoint_url and allowed is not None and store.endpoint_url not in allowed:
             raise HTTPException(status_code=403, detail="Endpoint no longer allowed on this server")
         return store
+
+    async def _dataserver_socket(username: str) -> str:
+        """Socket of the user's zarrbridge; 501 when this deployment has no supervisor."""
+        if not isinstance(worker_pool, SupervisedWorkerPool):
+            raise HTTPException(status_code=501, detail="Virtual Zarr needs a supervisor (external or embedded mode)")
+        try:
+            return await worker_pool.dataserver(username)
+        except WorkerDead as e:
+            logger.error(f"Supervisor unavailable for dataserver of {username}: {e}")
+            raise HTTPException(status_code=503, detail="Service temporarily unavailable")
+        except WorkerError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+
+    async def _resolve_image(username: str, fsp_name: str, file_subpath: str, within: str = "") -> dict:
+        """The worker, as the user, turns a share-relative image path into the real
+        absolute path zarrbridge may open, or returns an error dict. Nothing else
+        may feed the dataserver's path header. A client error (not a regular file,
+        outside the bound, unreadable) comes back as the dict; server errors raise."""
+        try:
+            return await _worker_exec(username, "resolve_image", fsp_name=fsp_name,
+                                      path=file_subpath, within=within)
+        except HTTPException as e:
+            if e.status_code >= 500:
+                raise
+            return {"error": e.detail, "status_code": e.status_code}
+
+    async def _zarr_proxy(request: Request, username: str, fsp_name: str,
+                          split: tuple[str, str], within: str = "") -> Optional[Response]:
+        """Stream ``key`` of the image file from the user's dataserver, or None when
+        the split is only syntactic: the image-named segment is not a regular file
+        the user can read (a directory such as a ``.zarrbridge`` cache named after
+        its file), so the caller serves the path as ordinary filesystem."""
+        file_subpath, key = split
+        resolved = await _resolve_image(username, fsp_name, file_subpath, within)
+        if "error" in resolved:
+            return None
+        sock = await _dataserver_socket(username)
+        return await zarrproxy.proxy(sock, resolved["path"], key, request)
+
+    def _link_virtual_split(info: dict, subpath: str) -> Optional[tuple[str, str, str]]:
+        """(share-relative image file, zarr key, within) under a data link, or None
+        for a plain object.
+
+        The link may sit on a directory above the image, on the file, or inside
+        its virtual Zarr. The split runs over link path plus subpath, taken
+        lexically (empty segments dropped, ``..`` refused) so the request cannot
+        leave the link. ``within`` is the link path when it lies above the file
+        and the worker must confine the real file to it; empty otherwise.
+        """
+        link_path = info["link_path"]
+        parts = [p for p in f"{link_path}/{subpath}".split("/") if p]
+        if ".." in parts:
+            return None
+        split = zarrproxy.split_virtual_path("/".join(parts))
+        if not split:
+            return None
+        file_subpath, key = split
+        inside = link_path == file_subpath or link_path.startswith(file_subpath + "/")
+        return file_subpath, key, "" if inside else link_path
+
+    async def _virtual_node(username: str, fsp_name: str, store: ReadStore,
+                            file_subpath: str, key: str = "", result: Optional[dict] = None) -> Optional[dict]:
+        """Listing for ``key`` inside an image file zarrbridge can serve.
+
+        At the root (no key) returns ``result`` with synthetic entries added, or
+        unchanged when the file is not servable. Below the root returns the
+        node, None when zarrbridge has nothing there, or False when the path is
+        not virtual at all (the image-named segment is a directory or a file
+        zarrbridge does not serve) and the caller lists it as ordinary filesystem.
+        """
+        if result is None:
+            result = await store.list_dir(file_subpath)
+        info = result.get("info")
+        if not info or info.get("is_dir") or "files" in result or not zarrproxy.is_image_file(info["name"]):
+            return result if not key else False
+        if not isinstance(worker_pool, SupervisedWorkerPool):
+            return result if not key else False
+        resolved = await _resolve_image(username, fsp_name, info["path"])
+        if "error" in resolved:
+            return result if not key else False
+        try:
+            sock = await worker_pool.dataserver(username)
+            return await zarrproxy.virtual_node(sock, resolved["path"], info, key)
+        except ValueError as e:  # zarrbridge does not serve this file: plain file
+            logger.info(f"No virtual Zarr for {info['path']}: {e}")
+            return result if not key else False
+        except WorkerError as e:
+            # No dataserver for this user at all (zarrbridge not installed, spawn
+            # failed, user denied): the file is still a file. Logged loudly because
+            # a deployment that meant to serve virtual Zarr wants to know.
+            logger.warning(f"No zarrbridge dataserver for {username}: {e}; serving {info['path']} as a plain file")
+            return result if not key else False
+        except (httpx.HTTPError, WorkerDead) as e:
+            # A dataserver existed and is down, restarting or failing: say so
+            # rather than show the raw bytes of an image as if it were plain.
+            logger.warning(f"zarrbridge unavailable for {info['path']}: {e}")
+            raise HTTPException(status_code=503, detail=f"zarrbridge unavailable: {e}")
 
     def _writable_store(username: str, fsp_name: str) -> WriteStore:
         """Like _store_for, but 405 before anything touches a read-only backend."""
@@ -578,6 +686,8 @@ def create_app(settings):
                 "username": proxied_path.username,
                 "url_prefix": stored_prefix,
                 "default_name": os.path.basename(stored_path) or fsp.name,
+                "fsp_name": proxied_path.fsp_name,
+                "link_path": stored_path,
             }
 
 
@@ -633,6 +743,8 @@ def create_app(settings):
             "target_name": target_name,
             "username": link["username"],
             "url_prefix": stored_prefix,
+            "fsp_name": link["fsp_name"],
+            "link_path": link["link_path"],
         }, subpath
 
 
@@ -649,29 +761,49 @@ def create_app(settings):
                 f"password for the lifetime of this process:\n\n"
                 f"        {settings.simple_auth_password}\n")
 
-        # use_access_flags requires root + non-CLI mode. Workers themselves
-        # are used in any server mode (CLI mode runs in-process).
+        def _config_error(msg: str):
+            print(f"\n❌ Configuration Error:\n  {msg}\n", file=sys.stderr)
+            raise RuntimeError(msg)
+
+        # use_access_flags needs a mode that can actually setuid: a privileged
+        # external supervisor (verified after connecting, below) or legacy
+        # root forking. In-process dispatch can never serve multiple users.
         if settings.use_access_flags:
-            if settings.cli_mode:
-                msg = (
-                    "use_access_flags=True cannot be used with the `fileglancer` "
-                    "CLI (single-user mode).\n"
-                    "  Fix: remove use_access_flags from your config, or start "
-                    "the server directly with uvicorn."
-                )
-                print(f"\n❌ Configuration Error:\n  {msg}\n", file=sys.stderr)
-                raise RuntimeError(msg)
-            if os.geteuid() != 0:
-                msg = (
-                    f"use_access_flags=True requires running the server as root, "
-                    f"but the current user is uid={os.geteuid()}.\n"
-                    f"  Fix: either run as root (so per-user workers can setuid "
-                    f"for file access), or set use_access_flags=false (workers "
-                    f"will then run as the current user — fine for local "
-                    f"development but not for serving multiple users)."
-                )
-                print(f"\n❌ Configuration Error:\n  {msg}\n", file=sys.stderr)
-                raise RuntimeError(msg)
+            if settings.supervisor_mode == "inprocess":
+                _config_error(
+                    "use_access_flags=True cannot be used with "
+                    "supervisor_mode=inprocess (single-user mode).\n"
+                    "  Fix: remove use_access_flags from your config, or use "
+                    "an external supervisor.")
+            if settings.supervisor_mode == "legacy" and os.geteuid() != 0:
+                _config_error(
+                    f"use_access_flags=True with supervisor_mode=legacy requires "
+                    f"running the server as root, but the current user is "
+                    f"uid={os.geteuid()}.\n"
+                    f"  Fix: use supervisor_mode=external with a root "
+                    f"fileglancer-supervisor, or set use_access_flags=false.")
+        if os.geteuid() == 0 and settings.supervisor_mode != "legacy":
+            logger.warning(
+                "Running as root is no longer required: workers are spawned "
+                "by fileglancer-supervisor. Run the server as an unprivileged "
+                "service account.")
+
+        for deprecated in ("worker_pool_max_workers", "worker_pool_idle_timeout"):
+            if deprecated in settings.model_fields_set:
+                logger.warning(
+                    f"Setting {deprecated} is deprecated: it now belongs to "
+                    f"the supervisor (forwarded automatically in embedded mode)")
+        if settings.apps.worker_env_passthrough and settings.supervisor_mode == "external":
+            logger.warning(
+                "apps.worker_env_passthrough has no effect with an external "
+                "supervisor: pass --env-passthrough to fileglancer-supervisor "
+                "instead")
+        if settings.env_source_script and settings.supervisor_mode == "external":
+            logger.warning(
+                "env_source_script only sets this process's environment; "
+                "workers inherit theirs from the external "
+                "fileglancer-supervisor, so set the scheduler environment "
+                "there")
 
         def mask_password(url: str) -> str:
             """Mask password in database URL for logging"""
@@ -737,10 +869,21 @@ def create_app(settings):
         else:
             logger.debug(f"No notifications file found at {notifications_file}")
 
-        # Start worker pool eviction loop (only when using access flags)
-        if worker_pool is not None:
+        # Start the worker pool
+        if isinstance(worker_pool, SupervisedWorkerPool):
+            await worker_pool.start()
+            if settings.use_access_flags and not worker_pool.hello.get("privileged"):
+                await worker_pool.stop()
+                _config_error(
+                    f"use_access_flags=True requires a privileged supervisor, "
+                    f"but the one on {settings.supervisor_socket} "
+                    f"(mode={settings.supervisor_mode}) reports privileged=false.\n"
+                    f"  Fix: run fileglancer-supervisor as root, or set "
+                    f"use_access_flags=false.")
+            logger.info("Worker pool started (supervised)")
+        elif worker_pool is not None:
             await worker_pool.start_eviction_loop()
-            logger.info("Worker pool started")
+            logger.info("Worker pool started (legacy)")
 
         # Wire the apps module to dispatch through the persistent worker
         # pool (or in-process in dev mode).
@@ -792,7 +935,10 @@ def create_app(settings):
         # Cleanup: shut down all workers
         if worker_pool is not None:
             try:
-                await worker_pool.shutdown_all()
+                if isinstance(worker_pool, SupervisedWorkerPool):
+                    await worker_pool.stop()
+                else:
+                    await worker_pool.shutdown_all()
                 logger.info("Worker pool shut down")
             except Exception as e:
                 logger.warning(f"Error shutting down worker pool: {e}")
@@ -1486,7 +1632,8 @@ def create_app(settings):
         # A public bucket is its own data link (see /api/external-buckets/{fsp_name})
         _writable_store(username, fsp_name)
         # Validate the user can access the path via worker
-        validation = await _worker_exec(username, "validate_proxied_path", fsp_name=fsp_name, path=path)
+        validation = await _worker_exec(username, "validate_proxied_path", fsp_name=fsp_name,
+                                        path=zarrproxy.link_target(path))
         if "error" in validation:
             raise HTTPException(status_code=400, detail=validation["error"])
 
@@ -1577,7 +1724,8 @@ def create_app(settings):
                     if any(p.sharing_key != sharing_key for p in conflicts):
                         raise HTTPException(status_code=409, detail="A data link already exists for this path")
             if existing:
-                validation = await _worker_exec(username, "validate_proxied_path", fsp_name=validate_fsp, path=validate_path)
+                validation = await _worker_exec(username, "validate_proxied_path", fsp_name=validate_fsp,
+                                                path=zarrproxy.link_target(validate_path))
                 if "error" in validation:
                     raise HTTPException(status_code=400, detail=validation["error"])
 
@@ -1993,6 +2141,13 @@ def create_app(settings):
             if isinstance(info, Response):
                 return info
 
+            split = _link_virtual_split(info, subpath)
+            if split:
+                proxied = await _zarr_proxy(request, info["username"], info["fsp_name"], split[:2],
+                                            within=split[2])
+                if proxied is not None:
+                    return proxied
+
             range_header = request.headers.get("range")
 
             result = await _worker_exec(
@@ -2033,11 +2188,17 @@ def create_app(settings):
 
 
     @app.head("/files/{sharing_key}/{path:path}")
-    async def head_object(sharing_key: str, path: str = ''):
+    async def head_object(request: Request, sharing_key: str, path: str = ''):
         try:
             info, subpath = _resolve_proxy_info(sharing_key, path)
             if isinstance(info, Response):
                 return info
+            split = _link_virtual_split(info, subpath)
+            if split:
+                proxied = await _zarr_proxy(request, info["username"], info["fsp_name"], split[:2],
+                                            within=split[2])
+                if proxied is not None:
+                    return proxied
             result = await _worker_exec(info["username"], "s3_head_object",
                                         mount_path=info["mount_path"],
                                         target_name=info["target_name"],
@@ -2163,7 +2324,7 @@ def create_app(settings):
 
     # File content endpoint
     @app.head("/api/content/{path_name:path}")
-    async def head_file_content(path_name: str,
+    async def head_file_content(request: Request, path_name: str,
                                 subpath: Optional[str] = Query(''),
                                 username: str = Depends(get_current_user)):
         """Handle HEAD requests to get file metadata without content"""
@@ -2173,7 +2334,13 @@ def create_app(settings):
         else:
             filestore_name, _, subpath = path_name.partition('/')
 
-        result = await _store_for(username, filestore_name).head_file(subpath)
+        store = _store_for(username, filestore_name)
+        split = zarrproxy.split_virtual_path(subpath)
+        if split and isinstance(store, WorkerStore):
+            proxied = await _zarr_proxy(request, username, filestore_name, split)
+            if proxied is not None:
+                return proxied
+        result = await store.head_file(subpath)
         if "error" in result:
             raise HTTPException(status_code=result.get("status_code", 500), detail=result["error"])
 
@@ -2209,6 +2376,11 @@ def create_app(settings):
             filestore_name, _, subpath = path_name.partition('/')
 
         store = _store_for(username, filestore_name)
+        split = zarrproxy.split_virtual_path(subpath)
+        if split and isinstance(store, WorkerStore):
+            proxied = await _zarr_proxy(request, username, filestore_name, split)
+            if proxied is not None:
+                return proxied
         try:
             status, headers, body = await store.open_range(subpath, request.headers.get('Range'))
         except StoreError as e:
@@ -2312,6 +2484,13 @@ def create_app(settings):
             filestore_name, _, subpath = path_name.partition('/')
 
         store = _store_for(username, filestore_name)
+        split = zarrproxy.split_virtual_path(subpath)
+        if split and isinstance(store, WorkerStore):
+            node = await _virtual_node(username, filestore_name, store, *split)
+            if node is None:
+                return JSONResponse(content={"error": "File or directory not found", "status_code": 404}, status_code=404)
+            if node is not False:
+                return node
         if limit is not None:
             result = await store.list_dir_paged(subpath, limit, cursor, settings.max_directory_count)
         else:
@@ -2323,6 +2502,8 @@ def create_app(settings):
             raise HTTPException(status_code=status_code, detail=result["error"])
         if "error" in result:
             raise HTTPException(status_code=500, detail=result["error"])
+        if isinstance(store, WorkerStore):
+            result = await _virtual_node(username, filestore_name, store, subpath, result=result)
         return result
 
 
