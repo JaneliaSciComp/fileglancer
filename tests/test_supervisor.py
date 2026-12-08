@@ -845,6 +845,18 @@ class TestDataServer:
         assert again["ok"] and again["pid"] != reply["pid"]
         sock.close()
 
+    def test_dataservers_are_capped(self, run_supervisor):
+        sock, _ = connect(run_supervisor(max_workers=1))
+        assert acquire_dataserver(sock, "alice")["ok"]
+        assert acquire_dataserver(sock, "bob")["code"] == "capacity"
+        sock.close()
+
+    def test_dataserver_spawns_are_rate_limited(self, run_supervisor):
+        sock, _ = connect(run_supervisor(spawn_rate=1))
+        assert acquire_dataserver(sock, "alice")["ok"]
+        assert acquire_dataserver(sock, "bob")["code"] == "rate_limited"
+        sock.close()
+
     def test_unsupported_kind_still_refused(self, run_supervisor):
         cfg = run_supervisor()
         sock, _ = connect(cfg)

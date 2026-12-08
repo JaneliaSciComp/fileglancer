@@ -679,7 +679,7 @@ class LegacyWorkerPool:
                 line = await loop.run_in_executor(None, process.stderr.readline)
                 if not line:
                     break
-                logger.debug(f"[worker:{username}] {line.decode().rstrip()}")
+                logger.info(f"[worker:{username}] {line.decode().rstrip()}")
         except Exception:
             logger.exception(f"stderr forwarder for worker {username} crashed")
 

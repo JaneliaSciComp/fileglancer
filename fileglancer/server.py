@@ -798,6 +798,12 @@ def create_app(settings):
                 "apps.worker_env_passthrough has no effect with an external "
                 "supervisor: pass --env-passthrough to fileglancer-supervisor "
                 "instead")
+        if settings.env_source_script and settings.supervisor_mode == "external":
+            logger.warning(
+                "env_source_script only sets this process's environment; "
+                "workers inherit theirs from the external "
+                "fileglancer-supervisor, so set the scheduler environment "
+                "there")
 
         def mask_password(url: str) -> str:
             """Mask password in database URL for logging"""

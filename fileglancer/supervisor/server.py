@@ -396,13 +396,9 @@ class Supervisor:
                 return None, {"ok": False, "code": "capacity",
                               "error": "worker pool at capacity with no idle workers"}
             self._remove_worker_locked(victim, "evicted (capacity)")
-        now = time.monotonic()
-        while conn.spawn_times and now - conn.spawn_times[0] > 60:
-            conn.spawn_times.popleft()
-        if len(conn.spawn_times) >= self.cfg.spawn_rate:
-            return None, {"ok": False, "code": "rate_limited",
-                          "error": "spawn rate limit exceeded"}
-        conn.spawn_times.append(now)
+        refusal = self._spawn_rate_refusal(conn)
+        if refusal is not None:
+            return None, refusal
         try:
             worker = self._spawn(user, conn)
         except Exception as e:
@@ -410,6 +406,18 @@ class Supervisor:
             return None, {"ok": False, "code": "spawn_failed", "error": str(e)}
         self._workers.setdefault(user, []).append(worker)
         return worker, None
+
+    def _spawn_rate_refusal(self, conn: ClientConn) -> dict | None:
+        """Count one spawn against the client's rate limit; caller holds the
+        lock. Returns the error reply when the limit is exceeded."""
+        now = time.monotonic()
+        while conn.spawn_times and now - conn.spawn_times[0] > 60:
+            conn.spawn_times.popleft()
+        if len(conn.spawn_times) >= self.cfg.spawn_rate:
+            return {"ok": False, "code": "rate_limited",
+                    "error": "spawn rate limit exceeded"}
+        conn.spawn_times.append(now)
+        return None
 
     def _lru_idle_worker(self) -> Worker | None:
         idle = [w for ws in self._workers.values() for w in ws if w.state == "idle"]
@@ -429,6 +437,14 @@ class Supervisor:
                 self._remove_dataserver_locked(ds, f"exited rc={ds.process.returncode}")
                 ds = None
             if ds is None:
+                # Data servers are capped like workers (one per user, so the
+                # same max_workers bounds them) and share the spawn rate limit.
+                if len(self._dataservers) >= self.cfg.max_workers:
+                    return {"ok": False, "code": "capacity",
+                            "error": "data server limit reached"}
+                refusal = self._spawn_rate_refusal(conn)
+                if refusal is not None:
+                    return refusal
                 try:
                     ds = self._spawn_dataserver(user, conn)
                 except Exception as e:
@@ -588,8 +604,10 @@ class Supervisor:
 
     def _forward_stderr(self, worker: Worker) -> None:
         try:
+            # The child already filters by --log-level, so forward everything
+            # it prints: at DEBUG a crash traceback would be dropped.
             for line in worker.process.stderr:
-                logger.debug("[worker:%s] %s", worker.user,
+                logger.info("[worker:%s] %s", worker.user,
                              line.decode(errors="replace").rstrip())
         except Exception:
             pass
