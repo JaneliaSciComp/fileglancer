@@ -118,8 +118,8 @@ When a deployment overrides Neuroglancer's URL with `instance_template_url` (for
 This choice is a per-user preference (`viewerUrlSources`); it does not change the deployment configuration and only affects the user who sets it. The option only appears when the deployment actually overrides the Neuroglancer URL — if the configured URL already equals the manifest default, there is nothing to switch between and no control is shown.
 
 The embedded View viewer (`/view/<read_key>`) uses the deployment-configured
-Neuroglancer URL (it ignores this per-user preference). Owners can edit and
-save a View there only when that Neuroglancer is served from the same origin as
+Neuroglancer URL (it ignores this per-user preference). Owners can edit a View there
+(changes autosave) only when that Neuroglancer is served from the same origin as
 Fileglancer; otherwise the viewer is read-only with a note. See
 [Serving Neuroglancer for View editing](#serving-neuroglancer-for-view-editing)
 below, and [Development.md](Development.md#testing-view-editing-locally) for
@@ -142,13 +142,16 @@ Importing requires an admin, dataset manager or team manager role in the WEBKNOS
 
 ### Serving Neuroglancer for View editing
 
-The View page reads the Neuroglancer iframe's `window.viewer` to save and
+The View page reads the Neuroglancer iframe's `window.viewer` to autosave and
 restore state. Browsers allow that only when the iframe is same-origin with
 the page: same scheme, host, and port. `localhost` and `127.0.0.1` are
 different origins. When Neuroglancer is cross-origin, the viewer still renders
-but the save bar shows "Editing isn't available with this Neuroglancer
+but the toolbar shows "Editing isn't available with this Neuroglancer
 deployment". That is the expected state for a CLI or PyPI install, which
 embeds `neuroglancer-demo.appspot.com`.
+
+Scratch Views are deleted 30 days after their last change. Take a snapshot of a View to keep it.
+Snapshot links (`/snapshot/<key>`) open a read-only copy that never changes.
 
 To enable editing, serve Neuroglancer under the Fileglancer host's own
 `/neuroglancer/` path and point `instance_template_url` at that host:

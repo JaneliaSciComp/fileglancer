@@ -40,6 +40,8 @@ const view: View = {
   owner: 'me',
   created_at: '2026-08-01T00:00:00Z',
   updated_at: '2026-08-02T00:00:00Z',
+  snapshots: [],
+  state_version: 0,
   // a.zarr split per channel: one dataset, two layers
   layers: [layer(0, 'a.zarr'), layer(1, 'b.zarr'), layer(2, 'a.zarr')]
 };

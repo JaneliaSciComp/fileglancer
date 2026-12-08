@@ -5,13 +5,9 @@ import toast from 'react-hot-toast';
 
 const checkout = vi.fn();
 const resolveCartDatasets = vi.fn();
-const buildViewState = vi.fn();
 const navigate = vi.fn();
 let automatic = true;
 let subpathMode = 'full_path';
-vi.mock('@/utils/viewCheckout', () => ({
-  buildViewState: (...args: unknown[]) => buildViewState(...args)
-}));
 vi.mock('@/hooks/useCartCheckout', () => ({
   useCartCheckout: () => ({
     checkout,
@@ -54,7 +50,7 @@ function Harness({ apiRef }: { apiRef: { current: FlowApi | null } }) {
   return <>{api.dialog}</>;
 }
 
-// The pre-opened tab the draft is handed to.
+// The pre-opened tab the scratch View is handed to.
 let tab: { location: { href: string }; close: ReturnType<typeof vi.fn> };
 beforeEach(() => {
   localStorage.clear();
@@ -67,60 +63,27 @@ beforeEach(() => {
   subpathMode = 'full_path';
   navigate.mockReset();
   resolveCartDatasets.mockReset().mockResolvedValue([{ url: 'u' }]);
-  buildViewState
-    .mockReset()
-    .mockResolvedValue({ ng_state: { layers: [] }, layers: [] });
 });
 
-describe('useCreateViewFlow draft', () => {
-  const DRAFT = {
-    name: 'A',
-    ng_state: { layers: [] },
-    layers: [],
-    datasets: [{ url: 'u' }]
-  };
-
-  it('opens the unsaved draft in a new tab, without a dialog, when links are automatic', async () => {
+describe('useCreateViewFlow scratch', () => {
+  it('creates a scratch View and opens its real URL in a new tab, without a dialog, when links are automatic', async () => {
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     await waitFor(() => expect(window.open).toHaveBeenCalledWith('', '_blank'));
     await waitFor(() => expect(tab.location.href).not.toBe(''));
-    const url = tab.location.href;
-    const id = new URL(url, 'http://x').searchParams.get('draft')!;
-    expect(url).toBe(`/view/new?draft=${id}`);
-    expect(
-      JSON.parse(localStorage.getItem(`fg-view-draft:${id}`)!).draft
-    ).toEqual(DRAFT);
-    expect(navigate).not.toHaveBeenCalled();
-    expect(checkout).not.toHaveBeenCalled();
-  });
-
-  it('keeps other recent drafts and drops ones older than a day', async () => {
-    const day = 24 * 60 * 60 * 1000;
-    localStorage.setItem(
-      'fg-view-draft:recent',
-      JSON.stringify({ draft: DRAFT, storedAt: Date.now() - day / 2 })
-    );
-    localStorage.setItem(
-      'fg-view-draft:old',
-      JSON.stringify({ draft: DRAFT, storedAt: Date.now() - 2 * day })
-    );
-    const apiRef: { current: FlowApi | null } = { current: null };
-    render(<Harness apiRef={apiRef} />);
-
-    act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+    expect(tab.location.href).toContain('/view/rk1');
+    expect(checkout).toHaveBeenCalledWith(datasets, 'A', undefined, {
+      snapshot: false
     });
-
-    await waitFor(() => expect(tab.location.href).not.toBe(''));
-    expect(localStorage.getItem('fg-view-draft:recent')).not.toBeNull();
-    expect(localStorage.getItem('fg-view-draft:old')).toBeNull();
+    // Nothing is stashed in the browser any more.
+    expect(localStorage.length).toBe(0);
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('falls back to this tab when the popup is blocked', async () => {
@@ -129,14 +92,10 @@ describe('useCreateViewFlow draft', () => {
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
-    await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith('/view/new', {
-        state: { draft: DRAFT }
-      })
-    );
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/view/rk1'));
   });
 
   it('asks only for data-link consent (no name) when links are not automatic', async () => {
@@ -145,7 +104,7 @@ describe('useCreateViewFlow draft', () => {
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     expect(
@@ -166,7 +125,7 @@ describe('useCreateViewFlow draft', () => {
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     // Synchronously, inside the click's user activation.
@@ -176,13 +135,13 @@ describe('useCreateViewFlow draft', () => {
     expect(tab.location.href).toBe('');
   });
 
-  it('toasts and stays put when the draft cannot be built', async () => {
-    buildViewState.mockRejectedValue(new Error('No layers'));
+  it('toasts and stays put when the scratch View cannot be built', async () => {
+    checkout.mockRejectedValue(new Error('No layers'));
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('No layers'));

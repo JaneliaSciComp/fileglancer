@@ -61,6 +61,8 @@ const view: View = {
   owner: 'me',
   created_at: '2026-08-01T00:00:00Z',
   updated_at: '2026-08-02T00:00:00Z',
+  snapshots: [],
+  state_version: 0,
   layers: [
     {
       layer_index: 0,
@@ -109,15 +111,16 @@ function TableProbe({
 }) {
   // ponytail: TableProbe is already a component, so call the hook directly
   // rather than nesting renderHook inside a component under render().
-  const columns = useNGViewsColumns(
+  const columns = useNGViewsColumns({
     onRename,
     onDelete,
-    320,
-    () => {},
+    sourcesColWidth: 320,
+    onSourcesResize: () => {},
     onBrokenSource,
     onRemoveSource,
-    onRemoveDatasets
-  );
+    onRemoveDatasets,
+    mode: 'kept'
+  });
   const table = useReactTable({
     data: [viewProp],
     columns,

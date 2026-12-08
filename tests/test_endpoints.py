@@ -2532,6 +2532,80 @@ def test_get_file_content_multi_range_returns_full_body(test_client, temp_dir):
     assert response.status_code == 200 and response.content == b"0123456789"
 
 
+def _create_view(test_client, name="v"):
+    resp = test_client.post("/api/neuroglancer/views", json={"name": name, "ng_state": {"layers": []}})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_view_snapshot_crud_and_restore(test_client):
+    view = _create_view(test_client)
+    base = f"/api/neuroglancer/views/{view['short_key']}/snapshots"
+    r = test_client.post(base, json={"name": "A"})
+    assert r.status_code == 200 and r.json()["name"] == "A" and r.json()["broken"] is False
+    key = r.json()["key"]
+    assert test_client.get("/api/neuroglancer/views").json()["views"][0]["snapshots"][0]["key"] == key
+    assert test_client.put(f"{base}/{key}", json={"name": "B"}).json()["name"] == "B"
+    assert test_client.post(f"{base}/{key}/restore").json()["state_version"] == 1
+    assert test_client.delete(f"{base}/{key}").status_code == 204
+
+
+def test_view_snapshot_routes_are_owner_only(test_client, temp_dir):
+    from fileglancer import database as db
+    with db.get_db_session(f"sqlite:///{os.path.join(temp_dir, 'test.db')}") as session:
+        theirs = db.create_view(session, "otheruser", "theirs", {"layers": []}, [])
+        snap = db.create_view_snapshot(session, theirs, name="S")
+        vk, sk = theirs.short_key, snap.key
+    base = f"/api/neuroglancer/views/{vk}/snapshots"
+    assert test_client.post(base, json={"name": "x"}).status_code == 404
+    assert test_client.put(f"{base}/{sk}", json={"name": "x"}).status_code == 404
+    assert test_client.delete(f"{base}/{sk}").status_code == 404
+    assert test_client.post(f"{base}/{sk}/restore").status_code == 404
+    # owner's view but unknown snapshot key
+    mine = _create_view(test_client)
+    assert test_client.put(f"/api/neuroglancer/views/{mine['short_key']}/snapshots/{sk}",
+                           json={"name": "x"}).status_code == 404
+
+
+def test_create_view_with_snapshot(test_client):
+    view = test_client.post("/api/neuroglancer/views",
+                            json={"name": "v", "ng_state": {"layers": []}, "snapshot_name": "Created 2026-12-01"}).json()
+    assert [s["name"] for s in view["snapshots"]] == ["Created 2026-12-01"] and view["state_version"] == 0
+
+
+def test_view_snapshot_from_snapshot(test_client):
+    view = _create_view(test_client)
+    url = f"/api/neuroglancer/views/{view['short_key']}/snapshots"
+    first = test_client.post(url, json={"name": "one"}).json()["key"]
+    moved = {"layers": [], "position": [1, 2, 3]}
+    r = test_client.post(url, json={"name": "two", "ng_state": moved, "source_key": first})
+    assert r.status_code == 200
+    assert test_client.get(f"/ngview/{r.json()['key']}").json()["position"] == [1, 2, 3]
+    assert "position" not in test_client.get(f"/ngview/{first}").json()
+    assert "position" not in test_client.get(f"/ngview/{view['read_key']}").json()
+    assert test_client.post(url, json={"ng_state": moved}).status_code == 400
+    assert test_client.post(url, json={"ng_state": moved, "source_key": "nope"}).status_code == 404
+
+
+def test_update_view_stale_version_returns_409(test_client):
+    view = _create_view(test_client)
+    url = f"/api/neuroglancer/views/{view['short_key']}"
+    ok = test_client.put(url, json={"ng_state": {"layers": [], "y": 0}, "state_version": 0})
+    assert ok.status_code == 200 and ok.json()["state_version"] == 1
+    stale = test_client.put(url, json={"ng_state": {"layers": [], "x": 1}, "state_version": 0})
+    assert stale.status_code == 409 and stale.json()["error"] == "View changed elsewhere"
+    assert test_client.put(url, json={"name": "renamed"}).json()["state_version"] == 1
+
+
+def test_ngview_resolves_view_snapshot_key(test_client):
+    view = _create_view(test_client, name="Cortex")
+    key = test_client.post(f"/api/neuroglancer/views/{view['short_key']}/snapshots",
+                           json={"name": "Fig 3"}).json()["key"]
+    body = test_client.get(f"/ngview/{key}").json()
+    assert body["title"] == "Cortex \u2013 Fig 3"
+    assert test_client.get("/ngview/nope").status_code == 404
+
+
 def test_cli_mode_actions_run_off_the_event_loop(test_client, monkeypatch):
     """In-process handlers block on file I/O, so they must not hold the event loop."""
     import asyncio

@@ -20,6 +20,10 @@ export function cleanDatabase(testTempDir: string): void {
   try {
     db = new Database(dbPath, { fileMustExist: true });
     const tables = [
+      'view_layers',
+      'view_snapshots',
+      'views',
+      'neuroglancer_states',
       'proxied_paths',
       'tickets',
       'user_preferences',
