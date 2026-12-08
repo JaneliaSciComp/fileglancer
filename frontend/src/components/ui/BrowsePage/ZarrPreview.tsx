@@ -24,6 +24,8 @@ import type { OutletContextType } from '@/layouts/BrowseLayout';
 type ZarrPreviewProps = {
   readonly fspName: string;
   readonly incompatibleViewers?: Record<string, string[]>;
+  // An image file served as virtual OME-Zarr: its own hint covers the pyramid.
+  readonly isVirtualZarr?: boolean;
   readonly layerType: 'auto' | 'image' | 'segmentation' | null;
   readonly mainPanelWidth: number;
   readonly openWithToolUrls: OpenWithToolUrls | null;
@@ -40,6 +42,7 @@ export default function ZarrPreview({
   availableZarrVersions,
   fspName,
   incompatibleViewers,
+  isVirtualZarr = false,
   layerType,
   mainPanelWidth,
   openWithToolUrls,
@@ -52,7 +55,7 @@ export default function ZarrPreview({
 
   const metadata = zarrMetadataQuery.data?.metadata;
   const warnings =
-    metadata && 'arr' in metadata
+    !isVirtualZarr && metadata && 'arr' in metadata
       ? getDatasetWarnings(metadata as Metadata)
       : [];
 
@@ -93,7 +96,7 @@ export default function ZarrPreview({
   return (
     <div className="min-w-full p-4 shadow-sm rounded-md bg-primary-light/30">
       {warnings.length > 0 ? (
-        <div className="flex flex-col gap-2 mb-4">
+        <div className="flex flex-col mb-1">
           {warnings.map(warning => (
             <MetadataHint key={warning.case} variant={warning} />
           ))}

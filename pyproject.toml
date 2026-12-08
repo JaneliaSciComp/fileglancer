@@ -48,6 +48,7 @@ dependencies = [
 
 [project.scripts]
 fileglancer = "fileglancer.cli:cli"
+fileglancer-supervisor = "fileglancer.supervisor.__main__:main"
 
 [project.optional-dependencies]
 test = [
@@ -59,6 +60,9 @@ test = [
     "requests-mock ==1.12.1",
     "httpx2 ==2.16.0"
 ]
+# Virtual OME-Zarr for image files (TIFF, MRC, CZI, ...): the supervisor runs
+# one zarrbridge per user. The pixi envs install this extra (see pypi-dependencies).
+zarrbridge = ["zarrbridge >=0.2.0"]
 release = [
     "twine ==7.0.0",
     "hatch ==1.18.1"
@@ -213,7 +217,7 @@ python-dateutil = "<3"
 wrapt = "<2"
 
 [tool.pixi.pypi-dependencies]
-fileglancer = { path = ".", editable = true }
+fileglancer = { path = ".", editable = true, extras = ["zarrbridge"] }
 
 # Semver ranges scripts/sync_pyproject_versions.py restores via `--unpin` (run
 # before `pixi update`, so it has room to move) for PyPI-only packages that

@@ -174,13 +174,16 @@ def cli():
               help='Automatically find an available port if the specified port is in use.')
 @click.option('--no-browser', is_flag=True, default=False,
               help='Do not open web browser automatically.')
+@click.option('--inprocess', is_flag=True, default=False,
+              help='Run worker actions in-process instead of through an '
+                   'embedded supervisor (debugging).')
 @click.option('--config', 'config', default=None, type=click.Path(dir_okay=False),
               help='Config file to read. Defaults to FGC_CONFIG_FILE, then '
                    '~/.config/fileglancer/config.yaml, which is created on first run.')
 
 def start(host, port, reload, workers, ssl_keyfile, ssl_certfile,
           ssl_ca_certs, ssl_version, ssl_cert_reqs, ssl_ciphers, timeout_keep_alive, auto_port, no_browser,
-          file_share_mounts, config):
+          inprocess, file_share_mounts, config):
     """Start the Fileglancer server using uvicorn."""
 
     # Which config to read: --config, then FGC_CONFIG_FILE, then the user's
@@ -196,6 +199,11 @@ def start(host, port, reload, workers, ssl_keyfile, ssl_certfile,
     else:
         created = ensure_config_file(config_path)
     os.environ[CONFIG_FILE_ENV] = str(config_path)
+
+    # Workers come from an embedded (unprivileged) supervisor by default;
+    # --inprocess keeps the old single-process shortcut for debugging.
+    if 'FGC_SUPERVISOR_MODE' not in os.environ:
+        os.environ['FGC_SUPERVISOR_MODE'] = 'inprocess' if inprocess else 'embedded'
 
     # Set file share mounts from CLI if provided
     if file_share_mounts:
