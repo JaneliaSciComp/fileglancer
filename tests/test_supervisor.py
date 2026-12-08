@@ -852,3 +852,15 @@ class TestDataServer:
         reply, _ = recv_msg(sock)
         assert reply["code"] == "unsupported_kind"
         sock.close()
+
+
+def test_privileged_child_starts_in_home_after_the_uid_switch(tmp_path):
+    """Popen starts in "/", and the child itself changes to $HOME."""
+    from fileglancer.supervisor.spawn import _in_home
+
+    cmd = [sys.executable, "-c", "import os; print(os.getcwd())"]
+    assert _in_home(cmd, privileged=False) == cmd
+    out = subprocess.run(_in_home(cmd, privileged=True), cwd="/",
+                         env={"HOME": str(tmp_path)}, capture_output=True,
+                         text=True, check=True).stdout.strip()
+    assert out == str(tmp_path)

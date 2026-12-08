@@ -86,7 +86,19 @@ def _identity(username: str, privileged: bool) -> tuple[dict, str, int]:
     pw = pwd.getpwnam(username)
     groups = os.getgrouplist(username, pw.pw_gid)
     return ({"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": groups,
-             "cwd": pw.pw_dir}, pw.pw_dir, pw.pw_uid)
+             "cwd": "/"}, pw.pw_dir, pw.pw_uid)
+
+
+def _in_home(cmd: list, privileged: bool) -> list:
+    """Wrap ``cmd`` so a privileged child starts in the user's home.
+
+    Popen's ``cwd`` is applied before the uid switch, i.e. as root, which a
+    root-squashed NFS home refuses (EACCES). So Popen starts in "/" and the
+    child changes to $HOME itself, after it has become the user.
+    """
+    if not privileged:
+        return cmd
+    return ["/bin/sh", "-c", 'cd "$HOME" 2>/dev/null; exec "$@"', "sh", *cmd]
 
 
 def spawn_worker(username: str, *, privileged: bool,
@@ -112,7 +124,7 @@ def spawn_worker(username: str, *, privileged: bool,
             worker_mode=worker_mode,
         )
         process = subprocess.Popen(
-            [worker_python, "-m", "fileglancer.user_worker"],
+            _in_home([worker_python, "-m", "fileglancer.user_worker"], privileged),
             env=env,
             pass_fds=(child_sock.fileno(),),
             stderr=subprocess.PIPE,
@@ -148,10 +160,12 @@ def spawn_dataserver(username: str, listen_fd: int, *, privileged: bool,
     env = build_worker_env(os.environ, home_dir, log_level, listen_fd,
                            passthrough=env_passthrough, log_format=log_format)
     process = subprocess.Popen(
-        [worker_python, "-m", "zarrbridge", "--log-format", log_format,
-         "serve", "--fd", str(listen_fd),
-         "--trusted-path-header", DATASERVER_HEADER,
-         "--allow-prefix", "/", "--no-browse", "--build-auto", "on"],
+        _in_home(
+            [worker_python, "-m", "zarrbridge", "--log-format", log_format,
+             "serve", "--fd", str(listen_fd),
+             "--trusted-path-header", DATASERVER_HEADER,
+             "--allow-prefix", "/", "--no-browse", "--build-auto", "on"],
+            privileged),
         env=env,
         pass_fds=(listen_fd,),
         stderr=subprocess.PIPE,
