@@ -12,6 +12,7 @@ import { usePreferencesContext } from '@/contexts/PreferencesContext';
 import { useAllProxiedPathsQuery } from '@/queries/proxiedPathQueries';
 import { datasetKey, normalizeFspRootPath } from '@/utils/pathHandling';
 import { buildUrl } from '@/utils';
+import { failPendingTab, openPendingTab } from '@/utils/pendingTab';
 import { buildViewState } from '@/utils/viewCheckout';
 import type { ResolvedCheckoutDataset } from '@/utils/viewCheckout';
 import FgButton from '@/components/designSystem/atoms/FgButton';
@@ -130,18 +131,11 @@ export function useCreateViewFlow() {
     : [];
   const chosenPrefixes = askNames ? urlPrefixes : undefined;
 
-  // Open the tab while the click's user activation is still fresh: the
-  // consent check can fetch, and building the state renders a thumbnail per
-  // dataset, either of which can outlast it and get the popup blocked. Falls
-  // back to this tab if blocked anyway. No 'noopener': it makes window.open
-  // return null, which reads as blocked.
-  const openTab = () => window.open('', '_blank');
-
   const openDraft = async (
     datasets: CartItem[],
     name: string,
     prefixes?: UrlPrefixes,
-    tab: Window | null = openTab()
+    tab: Window | null = openPendingTab()
   ) => {
     try {
       const resolved = await resolveCartDatasets(datasets, prefixes);
@@ -157,7 +151,10 @@ export function useCreateViewFlow() {
         navigate(DRAFT_VIEW_PATH, { state: { draft } });
       }
     } catch (error) {
-      tab?.close();
+      failPendingTab(
+        tab,
+        error instanceof Error ? error.message : 'Open failed'
+      );
       throw error;
     }
   };
@@ -222,19 +219,19 @@ export function useCreateViewFlow() {
       consent: Awaited<ReturnType<typeof linkConsent>>
     ) => void | Promise<void>,
     failMessage: string,
-    onAbort?: () => void
+    onAbort?: (message: string) => void
   ) => {
     if (datasets.length === 0) {
       toast.error('Nothing to add');
-      onAbort?.();
       return;
     }
     setPending(true);
     linkConsent(datasets)
       .then(then)
       .catch(error => {
-        onAbort?.();
-        toast.error(error instanceof Error ? error.message : failMessage);
+        const message = error instanceof Error ? error.message : failMessage;
+        onAbort?.(message);
+        toast.error(message);
       })
       .finally(() => setPending(false));
   };
@@ -255,7 +252,15 @@ export function useCreateViewFlow() {
 
   /** Opens a View in the viewer without saving it; consent dialog only if needed. */
   const startDraftView = (datasets: CartItem[], name: string) => {
-    const tab = openTab();
+    if (datasets.length === 0) {
+      toast.error('Nothing to open');
+      return;
+    }
+    // Open the tab while the click's user activation is still fresh: the
+    // consent check can fetch, and building the state renders a thumbnail per
+    // dataset, either of which can outlast it and get the popup blocked.
+    // Falls back to this tab if blocked anyway.
+    const tab = openPendingTab();
     withConsent(
       datasets,
       consent => {
@@ -267,7 +272,7 @@ export function useCreateViewFlow() {
         setRequest({ datasets, ...consent, mode: 'draft', name });
       },
       'Open failed',
-      () => tab?.close()
+      message => failPendingTab(tab, message)
     );
   };
 

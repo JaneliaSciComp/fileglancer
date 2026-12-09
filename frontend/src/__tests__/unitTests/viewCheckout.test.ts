@@ -322,13 +322,16 @@ describe('buildViewState', () => {
     ]);
   });
 
-  it('skips a dataset whose OME generation throws after a successful probe', async () => {
+  it('falls back to the paste-URL layer when OME generation throws', async () => {
     // The probe succeeds (OME metadata loads), but state generation itself
-    // throws (e.g. a malformed multiscale) — that dataset should be skipped,
-    // not abort the whole checkout.
+    // throws (e.g. a malformed multiscale). Like the standalone button, the
+    // dataset still gets the layer Neuroglancer makes from a pasted URL.
     (generateNeuroglancerStateForOmeZarr as any).mockImplementationOnce(() => {
       throw new Error('bad multiscale');
     });
+    (generateNeuroglancerStateForDataURL as any).mockReturnValue(
+      encoded({ layers: [{ name: 'a', source: 'a|zarr2:', type: 'new' }] })
+    );
     const { ng_state, layers } = await buildViewState([
       {
         url: 'a',
@@ -347,17 +350,17 @@ describe('buildViewState', () => {
         label: 'B'
       }
     ]);
-    expect((ng_state as any).layers).toHaveLength(1);
-    expect(layers[0]).toEqual({
-      sharing_key: 'kb',
-      layer_index: 0,
-      channel: null,
-      opts: null
-    });
-    expect(layers[1]).toMatchObject({
-      sharing_key: 'ka',
-      opts: { unsupported: true }
-    });
+    expect(generateNeuroglancerStateForDataURL).toHaveBeenCalledWith('a', 2);
+    expect((ng_state as any).layers).toEqual([
+      { name: 'a', source: 'a|zarr2:', type: 'new', archived: false },
+      { name: 'b-L0', type: 'image', archived: false }
+    ]);
+    // The fallback state has no dimensions; the generated one supplies them.
+    expect(ng_state.dimensions).toEqual({ x: [1, 'm'] });
+    expect(layers).toEqual([
+      { sharing_key: 'ka', layer_index: 0, channel: null, opts: null },
+      { sharing_key: 'kb', layer_index: 1, channel: null, opts: null }
+    ]);
   });
 
   it('selects the layer at the requested channel index', async () => {
@@ -473,6 +476,65 @@ describe('buildViewState', () => {
     expect(layers[0].localPosition).toEqual([0]);
     expect(layers[1].localPosition).toEqual([2]);
   });
+  it("keeps a dataset's label layers once when channels are selected", async () => {
+    (generateNeuroglancerStateForOmeZarr as any).mockReturnValue(
+      encoded({
+        layers: [
+          // A label image checked out on its own: `/labels/` in its path.
+          { name: 'DAPI', type: 'segmentation', source: 'x/labels/a/|zarr2:' },
+          { name: 'GFP', type: 'segmentation', source: 'x/labels/a/|zarr2:' },
+          {
+            name: 'cells',
+            type: 'segmentation',
+            source: 'x/labels/a/|zarr2:/labels/cells'
+          }
+        ]
+      })
+    );
+    const entry = {
+      url: 'a',
+      sharing_key: 'ka',
+      url_prefix: 'a',
+      fsp_name: 'f',
+      path: '/a',
+      label: 'A'
+    };
+    const { ng_state, layers } = await buildViewState([
+      { ...entry, channel: 'DAPI', channelIndex: 0 },
+      { ...entry, channel: 'GFP', channelIndex: 1 }
+    ]);
+    expect((ng_state as any).layers.map((l: any) => l.name)).toEqual([
+      'DAPI',
+      'GFP',
+      'cells'
+    ]);
+    // A label layer is not one of the dataset's channels.
+    expect(layers.map(l => l.channel)).toEqual(['DAPI', 'GFP', null]);
+  });
+
+  it('adds the paste-URL fallback layer once for several channel entries', async () => {
+    (generateNeuroglancerStateForOmeZarr as any).mockImplementation(() => {
+      throw new Error('bad multiscale');
+    });
+    (generateNeuroglancerStateForDataURL as any).mockReturnValue(
+      encoded({ layers: [{ name: 'a', source: 'a|zarr2:', type: 'new' }] })
+    );
+    const entry = {
+      url: 'a',
+      sharing_key: 'ka',
+      url_prefix: 'a',
+      fsp_name: 'f',
+      path: '/a',
+      label: 'A'
+    };
+    const { ng_state, layers } = await buildViewState([
+      { ...entry, channel: 'DAPI', channelIndex: 0 },
+      { ...entry, channel: 'GFP', channelIndex: 1 }
+    ]);
+    expect((ng_state as any).layers.map((l: any) => l.name)).toEqual(['a']);
+    expect(layers).toHaveLength(1);
+  });
+
   it("keeps a dataset's label layers shown past index 4", async () => {
     (generateNeuroglancerStateForOmeZarr as any).mockImplementation(() =>
       encoded({
@@ -573,6 +635,24 @@ describe('appendLayers', () => {
     expect(merged.selectedLayer).toEqual({ visible: true, layer: 'a' });
     expect(merged.layers?.map(l => l.name)).toEqual(['a', 'b']);
     expect(current.layers).toHaveLength(1); // input not mutated
+  });
+
+  it('skips an added label layer that is already in the View', () => {
+    const label = (name: string) => ({
+      name,
+      type: 'segmentation',
+      source: `zarr://a/|zarr2:/labels/${name}`
+    });
+    const merged = appendLayers(
+      { layers: [{ name: 'DAPI' }, label('cells')] },
+      [{ name: 'GFP' }, label('cells'), label('nuclei')]
+    );
+    expect(merged.layers?.map(l => l.name)).toEqual([
+      'DAPI',
+      'cells',
+      'GFP',
+      'nuclei'
+    ]);
   });
 
   it('de-duplicates names against existing and added layers', () => {
