@@ -7,7 +7,7 @@ import shutil
 from unittest.mock import MagicMock, patch
 
 from conftest import requires_symlinks
-from fileglancer.filestore import Filestore, FileInfo
+from fileglancer.filestore import Filestore, FileInfo, inherit_group_write, makedirs_inheriting, open_for_write
 from fileglancer.model import FileSharePath
 
 @pytest.fixture
@@ -164,6 +164,136 @@ def test_create_dir(filestore, test_dir):
 def test_create_empty_file(filestore, test_dir):
     filestore.create_empty_file("newfile.txt")
     assert os.path.exists(os.path.join(test_dir, "newfile.txt"))
+
+
+@pytest.fixture
+def umask_022():
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
+
+
+def _mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def test_new_entries_inherit_group_write(filestore, test_dir, umask_022):
+    os.chmod(test_dir, 0o2770)
+    filestore.create_dir("newdir")
+    filestore.create_empty_file("newfile.txt")
+    open_for_write(os.path.join(test_dir, "written.bin")).close()
+    makedirs_inheriting(os.path.join(test_dir, "a", "b"))
+
+    # Directories keep the setgid bit they inherited from the parent.
+    for name in ("newdir", "a", os.path.join("a", "b")):
+        assert _mode(os.path.join(test_dir, name)) == 0o2775
+    for name in ("newfile.txt", "written.bin"):
+        assert _mode(os.path.join(test_dir, name)) == 0o664
+
+
+@pytest.mark.parametrize("parent_mode", [0o2700, 0o750, 0o1770])
+def test_new_entries_keep_umask_mode_without_group_write_parent(filestore, test_dir, umask_022, parent_mode):
+    """No group-write on the parent, or a sticky parent: leave the mode alone."""
+    os.chmod(test_dir, parent_mode)
+    filestore.create_dir("newdir")
+    filestore.create_empty_file("newfile.txt")
+    open_for_write(os.path.join(test_dir, "written.bin")).close()
+    makedirs_inheriting(os.path.join(test_dir, "a", "b"))
+
+    for name in ("newdir", "a", os.path.join("a", "b")):
+        assert not _mode(os.path.join(test_dir, name)) & stat.S_IWGRP
+    for name in ("newfile.txt", "written.bin"):
+        assert _mode(os.path.join(test_dir, name)) == 0o644
+
+
+def test_new_entries_skip_group_write_when_group_differs(filestore, test_dir, umask_022):
+    """Parent without setgid, owned by another group: new entries get our
+    primary group, so group-write would go to the wrong group."""
+    other_gids = [g for g in os.getgroups() if g != os.getegid()]
+    if not other_gids:
+        pytest.skip("needs a supplementary group")
+    os.chown(test_dir, -1, other_gids[0])
+    os.chmod(test_dir, 0o775)
+    filestore.create_dir("newdir")
+    filestore.create_empty_file("newfile.txt")
+
+    assert _mode(os.path.join(test_dir, "newdir")) == 0o755
+    assert _mode(os.path.join(test_dir, "newfile.txt")) == 0o644
+
+
+def test_private_umask_is_respected(filestore, test_dir):
+    """umask 077 leaves no group-read; do not add write without read."""
+    os.chmod(test_dir, 0o2770)
+    old = os.umask(0o077)
+    try:
+        filestore.create_dir("newdir")
+        filestore.create_empty_file("newfile.txt")
+    finally:
+        os.umask(old)
+
+    assert _mode(os.path.join(test_dir, "newdir")) == 0o2700
+    assert _mode(os.path.join(test_dir, "newfile.txt")) == 0o600
+
+
+def test_already_group_writable_entry_is_not_chmodded(filestore, test_dir, monkeypatch):
+    os.chmod(test_dir, 0o2770)
+    monkeypatch.setattr(os, "fchmod", lambda *a: pytest.fail("needless chmod"))
+    old = os.umask(0o002)
+    try:
+        filestore.create_empty_file("newfile.txt")
+    finally:
+        os.umask(old)
+
+    assert _mode(os.path.join(test_dir, "newfile.txt")) == 0o664
+
+
+def test_inherit_group_write_does_not_follow_symlink(test_dir, umask_022):
+    """A symlink swapped in for the new directory must not redirect the chmod."""
+    os.chmod(test_dir, 0o2770)
+    # An empty directory: O_DIRECTORY alone would refuse a file, and the
+    # empty-directory check would refuse a populated one.
+    victim = os.path.join(test_dir, "victim")
+    os.mkdir(victim)
+    os.chmod(victim, 0o2750)
+    link = os.path.join(test_dir, "newdir")
+    os.symlink(victim, link)
+
+    inherit_group_write(link)
+
+    assert _mode(victim) == 0o2750
+
+
+def test_inherit_group_write_skips_non_empty_directory(test_dir, umask_022):
+    """A directory renamed into the new directory's place must not be opened up."""
+    os.chmod(test_dir, 0o2770)
+    swapped = os.path.join(test_dir, "newdir")
+    os.mkdir(swapped)
+    open(os.path.join(swapped, "f"), "w").close()
+
+    inherit_group_write(swapped)
+
+    assert _mode(swapped) == 0o2755
+
+
+def test_overwrite_keeps_existing_mode(filestore, test_dir, umask_022):
+    os.chmod(test_dir, 0o2770)
+    path = os.path.join(test_dir, "test.txt")
+    os.chmod(path, 0o600)
+
+    with open_for_write(path) as f:
+        f.write(b"replaced")
+
+    assert _mode(path) == 0o600
+    with open(path, "rb") as f:
+        assert f.read() == b"replaced"
+
+
+def test_makedirs_inheriting_existing_dir_is_untouched(test_dir, umask_022):
+    os.chmod(test_dir, 0o2770)
+    existing = os.path.join(test_dir, "subdir")
+    os.chmod(existing, 0o700)
+    makedirs_inheriting(existing)
+    assert _mode(existing) == 0o700
 
 
 def test_change_file_permissions(filestore, test_dir):

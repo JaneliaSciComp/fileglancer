@@ -31,6 +31,87 @@ class RootCheckError(ValueError):
         super().__init__(message)
         self.full_path = full_path
 
+def inherit_group_write(path: str, fd: Optional[int] = None) -> None:
+    """
+    Add group-write to a file or directory this process has just created, when
+    its parent directory is group-writable.
+
+    The service umask (022) would otherwise leave new entries in a shared
+    folder read-only to the rest of the group. A sticky parent is skipped:
+    there, group members cannot replace each other's files, so group-write
+    would grant a privilege the directory withholds. So is an entry whose group
+    differs from the parent's (no setgid on the parent): group-write would go
+    to the creator's primary group, not the folder's. So is an entry without
+    group-read, which a private umask such as 077 produces.
+
+    Pass ``fd`` for a file that is already open, so the mode change lands on
+    that exact inode. Without it, ``path`` must be a directory, and one that
+    already has entries is left alone.
+
+    Best-effort: a filesystem that refuses the chmod must not fail the create.
+    """
+    opened = fd is None
+    try:
+        parent = os.stat(os.path.dirname(path))
+        if not parent.st_mode & stat.S_IWGRP or parent.st_mode & stat.S_ISVTX:
+            return
+        if opened:
+            # O_NOFOLLOW: a group member can replace the new directory with a
+            # symlink, and chmod by path would follow it to any file we own.
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            # They can also rename another directory of ours into its place;
+            # the one we just created is still empty.
+            if os.listdir(fd):
+                return
+        st = os.fstat(fd)
+        # Already group-writable: skip the chmod, which can rewrite an ACL mask.
+        if (st.st_gid != parent.st_gid or not st.st_mode & stat.S_IRGRP
+                or st.st_mode & stat.S_IWGRP):
+            return
+        # OR into the current mode so a directory keeps its inherited setgid bit.
+        os.fchmod(fd, stat.S_IMODE(st.st_mode) | stat.S_IWGRP)
+    except OSError as e:
+        logger.warning(f"Could not add group-write to {path}: {e}")
+    finally:
+        if opened and fd is not None:
+            os.close(fd)
+
+
+def open_for_write(path: str):
+    """
+    Open a file for binary writing, truncating it, like ``open(path, 'wb')``.
+    A file this call creates inherits group-write from its parent directory
+    (see inherit_group_write); an existing file keeps its mode.
+    """
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    except FileExistsError:
+        return open(path, 'wb')
+    inherit_group_write(path, fd)
+    return os.fdopen(fd, 'wb')
+
+
+def makedirs_inheriting(path: str) -> None:
+    """
+    ``os.makedirs(path, exist_ok=True)``, with each directory this call creates
+    inheriting group-write from its parent (see inherit_group_write).
+    """
+    path = os.path.abspath(path)
+    if os.path.isdir(path):
+        return
+    parent = os.path.dirname(path)
+    if parent != path:
+        makedirs_inheriting(parent)
+    try:
+        os.mkdir(path)
+    except FileExistsError:
+        # Lost a race with another creator; only a non-directory is an error.
+        if not os.path.isdir(path):
+            raise
+        return
+    inherit_group_write(path)
+
+
 class FileInfo(BaseModel):
     """
     A class that represents a file or directory in a Filestore.
@@ -706,6 +787,7 @@ class Filestore:
             raise ValueError("Path cannot be None or empty")
         full_path = self._check_path_in_root(path)
         os.mkdir(full_path)
+        inherit_group_write(full_path)
 
 
     def create_empty_file(self, path: str):
@@ -721,7 +803,7 @@ class Filestore:
         if path is None or path == "":
             raise ValueError("Path cannot be None or empty")
         full_path = self._check_path_in_root(path)
-        open(full_path, 'w').close()
+        open_for_write(full_path).close()
 
 
     def change_file_permissions(self, path: str, permissions: str):
