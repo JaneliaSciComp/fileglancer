@@ -450,7 +450,7 @@ def _action_write_file(request: dict, ctx: WorkerContext, filestore, fsps) -> di
     if_match = request.get("if_match")
     if_unmodified_since = request.get("if_unmodified_since")
 
-    from fileglancer.filestore import RootCheckError
+    from fileglancer.filestore import RootCheckError, open_for_write
     from fileglancer.utils import make_etag
 
     if not subpath:
@@ -481,7 +481,7 @@ def _action_write_file(request: dict, ctx: WorkerContext, filestore, fsps) -> di
                     # If-Match (incl. "*") needs an existing version to match.
                     return {"error": "Precondition failed: file does not exist", "status_code": 412}
                 # Only If-Unmodified-Since on a missing file → treat as a create.
-                return _handle(open(full_path, 'wb'))
+                return _handle(open_for_write(full_path))
 
             st = os.fstat(fd)
             current_etag = make_etag(st.st_mtime, st.st_size)
@@ -499,7 +499,7 @@ def _action_write_file(request: dict, ctx: WorkerContext, filestore, fsps) -> di
 
         # No precondition — create the file as the user if absent, or replace
         # existing contents while preserving ownership.
-        return _handle(open(full_path, 'wb'))
+        return _handle(open_for_write(full_path))
     except RootCheckError as e:
         return _redirect_or_error(e, fsps)
     except IsADirectoryError:
@@ -679,6 +679,7 @@ def _action_create_dirs(request: dict, ctx: WorkerContext) -> dict:
     aborting the batch.
     """
     from fileglancer.apps.command import validate_path_in_filestore
+    from fileglancer.filestore import makedirs_inheriting
 
     paths = request["paths"]
     fsps = _file_share_paths_from_request(request)
@@ -692,7 +693,7 @@ def _action_create_dirs(request: dict, ctx: WorkerContext) -> dict:
             continue
         expanded = os.path.expanduser(path_value.replace("\\", "/"))
         try:
-            os.makedirs(expanded, exist_ok=True)
+            makedirs_inheriting(expanded)
         except OSError as e:
             errors[key] = str(e)
     return {"errors": errors}

@@ -921,6 +921,20 @@ def test_put_file_content_creates_file(test_client, temp_dir):
         assert f.read() == content
 
 
+def test_put_file_content_inherits_group_write(test_client, temp_dir):
+    """A file created by PUT in a group-writable folder is group-writable."""
+    os.chmod(temp_dir, 0o2770)
+    old_umask = os.umask(0o022)
+    try:
+        response = test_client.put(
+            "/api/content/tempdir?subpath=shared.txt", content=b"x")
+    finally:
+        os.umask(old_umask)
+    assert response.status_code == 200
+    mode = os.stat(os.path.join(temp_dir, "shared.txt")).st_mode
+    assert mode & 0o777 == 0o664
+
+
 def test_put_file_content_overwrites_file(test_client, temp_dir):
     """PUT replaces the contents of an existing file (truncating)."""
     target = os.path.join(temp_dir, "overwrite.txt")
