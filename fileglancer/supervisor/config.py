@@ -24,7 +24,7 @@ class SupervisorConfig:
     min_uid: int = 1000
     user_regex: str = r"^[A-Za-z0-9._@-]+$"
     allowed_groups: list[str] = field(default_factory=list)
-    denied_shells: list[str] = field(default_factory=lambda: ["/sbin/nologin", "/bin/false"])
+    denied_shells: list[str] = field(default_factory=lambda: ["/bin/false"])
     env_passthrough: list[str] = field(default_factory=list)
     worker_python: str = sys.executable
     log_level: str = "INFO"
@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="user must belong to at least one (repeatable)")
     p.add_argument("--denied-shell", action="append", default=None,
                    help="refuse users with this login shell (repeatable; "
-                        "default /sbin/nologin and /bin/false)")
+                        "default /bin/false)")
     p.add_argument("--env-passthrough", action="append", default=None,
                    help="extra env name (exact) or prefix (ending in _) to pass "
                         "to workers (repeatable); FGC_* is never passed")
