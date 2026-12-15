@@ -574,11 +574,17 @@ class TestUserValidation:
         assert code == "invalid_user"
 
     def test_denied_shell(self, monkeypatch):
-        self._fake_pwd(monkeypatch, shell="/sbin/nologin")
+        self._fake_pwd(monkeypatch, shell="/bin/false")
         sup = self._supervisor()
         sup.privileged = True
         code, _ = sup._validate_user("known")
         assert code == "invalid_user"
+
+    def test_nologin_shell_allowed_by_default(self, monkeypatch):
+        self._fake_pwd(monkeypatch, shell="/sbin/nologin")
+        sup = self._supervisor()
+        sup.privileged = True
+        assert sup._validate_user("known") is None
 
     def test_allowed_group_denies_nonmember(self, monkeypatch):
         self._fake_pwd(monkeypatch)
