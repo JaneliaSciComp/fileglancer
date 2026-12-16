@@ -218,6 +218,11 @@ class Supervisor:
     def stop(self) -> None:
         self._shutdown = True
         if self._listener is not None:
+            # close() alone does not wake an accept() blocked in another thread.
+            try:
+                self._listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # not supported on a listening socket outside Linux
             self._listener.close()
 
     def _shutdown_workers(self) -> None:

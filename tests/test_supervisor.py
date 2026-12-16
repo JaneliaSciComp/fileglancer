@@ -287,6 +287,7 @@ def run_supervisor(tmp_path):
     for sup, t in started:
         sup.stop()
         t.join(timeout=15)
+        assert not t.is_alive(), "supervisor thread did not stop"
 
 
 def connect(cfg):
