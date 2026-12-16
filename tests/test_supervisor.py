@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import asyncio
 import time
@@ -268,12 +269,19 @@ def test_supervisor_imports_only_stdlib():
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def run_supervisor(tmp_path):
-    """Factory starting a Supervisor thread on a socket under tmp_path."""
+def sock_dir():
+    """Short directory for unix sockets: tmp_path overflows sun_path on macOS."""
+    with tempfile.TemporaryDirectory(prefix="fg") as d:
+        yield d
+
+
+@pytest.fixture
+def run_supervisor(sock_dir):
+    """Factory starting a Supervisor thread on a socket under sock_dir."""
     started = []
 
     def _start(**overrides):
-        overrides.setdefault("socket_path", str(tmp_path / "sup.sock"))
+        overrides.setdefault("socket_path", os.path.join(sock_dir, "sup.sock"))
         cfg = SupervisorConfig(unprivileged=True, log_level="DEBUG", **overrides)
         sup = Supervisor(cfg)
         t = threading.Thread(target=sup.run, daemon=True)
@@ -611,7 +619,7 @@ class TestUserValidation:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def embedded_settings(tmp_path, monkeypatch):
+def embedded_settings(tmp_path, sock_dir, monkeypatch):
     from fileglancer.settings import Settings
     from fileglancer import worker_pool as wp
     monkeypatch.setattr(wp, "_fetch_fsp_rows", lambda db_url: [
@@ -620,7 +628,7 @@ def embedded_settings(tmp_path, monkeypatch):
         db_url="sqlite://",
         file_share_mounts=[],
         supervisor_mode="embedded",
-        supervisor_socket=str(tmp_path / "embedded.sock"),
+        supervisor_socket=os.path.join(sock_dir, "embedded.sock"),
     )
 
 
@@ -746,7 +754,7 @@ class TestSupervisedWorkerPool:
             await pool.stop()
 
 
-def test_access_flags_with_unprivileged_supervisor_fails_startup(tmp_path):
+def test_access_flags_with_unprivileged_supervisor_fails_startup(tmp_path, sock_dir):
     """use_access_flags=true + a supervisor that reports privileged=false
     must fail app startup with a message naming the socket and mode."""
     from fastapi.testclient import TestClient
@@ -763,7 +771,7 @@ def test_access_flags_with_unprivileged_supervisor_fails_startup(tmp_path):
         okta_client_secret="secret",
         cluster={"executor": "lsf"},
         supervisor_mode="embedded",
-        supervisor_socket=str(tmp_path / "sup.sock"),
+        supervisor_socket=os.path.join(sock_dir, "sup.sock"),
     )
     app = create_app(settings)
     with pytest.raises(RuntimeError, match="privileged"):
