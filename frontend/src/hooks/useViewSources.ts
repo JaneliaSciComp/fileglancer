@@ -3,6 +3,7 @@ import { useQueries } from '@tanstack/react-query';
 
 import {
   dataLinkSegment,
+  isLabelLayer,
   isUnsupportedLayer,
   layerUsesSegment
 } from '@/utils/viewCheckout';
@@ -45,15 +46,21 @@ export type LiveSource = {
   archivedNames: string[];
   /** Per layerNames entry: its channel index, or null if not one channel. */
   layerChannels: (number | null)[];
+  /** Those of layerNames that are the dataset's OME-NGFF label images. */
+  labelNames: string[];
   sharing_key: string | null;
   /** Recorded as a source only: it can't load as a Neuroglancer layer. */
   unsupported: boolean;
 };
 
-// A per-channel layer pins its one local dimension, the channel axis.
+// A per-channel layer pins its one local dimension, the channel axis. So
+// does a label image with a c axis, which is not a channel of the dataset.
 function channelOf(layer: NgLayer): number | null {
   const pos = layer.localPosition;
-  return Array.isArray(pos) && pos.length === 1 && typeof pos[0] === 'number'
+  return !isLabelLayer(layer) &&
+    Array.isArray(pos) &&
+    pos.length === 1 &&
+    typeof pos[0] === 'number'
     ? pos[0]
     : null;
 }
@@ -84,6 +91,7 @@ export function groupLayersBySource(
         layerNames: [name],
         archivedNames: layer.archived ? [name] : [],
         layerChannels: [channelOf(layer)],
+        labelNames: [],
         sharing_key: null,
         unsupported: false
       });
@@ -94,6 +102,9 @@ export function groupLayersBySource(
     if (row) {
       row.layerNames.push(name);
       row.layerChannels.push(channelOf(layer));
+      if (isLabelLayer(layer)) {
+        row.labelNames.push(name);
+      }
       if (layer.archived) {
         row.archivedNames.push(name);
       }
@@ -106,6 +117,7 @@ export function groupLayersBySource(
         layerNames: [name],
         archivedNames: layer.archived ? [name] : [],
         layerChannels: [channelOf(layer)],
+        labelNames: isLabelLayer(layer) ? [name] : [],
         sharing_key: ds.sharing_key,
         unsupported: false
       });
@@ -122,6 +134,7 @@ export function groupLayersBySource(
         layerNames: [],
         archivedNames: [],
         layerChannels: [],
+        labelNames: [],
         sharing_key: ds.sharing_key,
         unsupported: true
       });
@@ -134,25 +147,35 @@ export function groupLayersBySource(
 export type ChannelRow = { key: string; label: string; layerName?: string };
 
 // When every layer of the dataset is one channel, list all of its channels,
-// so channels never added to the View can be added here. Otherwise list the
-// layers NG split the dataset into.
+// so channels never added to the View can be added here, then its label
+// layers by name. Otherwise list the layers NG split the dataset into.
 export function channelRows(
   source: LiveSource,
   channels: string[]
 ): ChannelRow[] | null {
+  const imageChannels = source.layerChannels.filter(
+    (_, i) => !source.labelNames.includes(source.layerNames[i])
+  );
   const perChannel =
     channels.length > 0 &&
-    source.layerChannels.length > 0 &&
-    source.layerChannels.every(c => c !== null);
+    imageChannels.length > 0 &&
+    imageChannels.every(c => c !== null);
   if (perChannel) {
-    return channels.map((label, index) => {
-      const i = source.layerChannels.indexOf(index);
-      return {
-        key: `channel:${index}`,
-        label,
-        layerName: i >= 0 ? source.layerNames[i] : undefined
-      };
-    });
+    return [
+      ...channels.map((label, index) => {
+        const i = source.layerChannels.indexOf(index);
+        return {
+          key: `channel:${index}`,
+          label,
+          layerName: i >= 0 ? source.layerNames[i] : undefined
+        };
+      }),
+      ...source.labelNames.map(name => ({
+        key: name,
+        label: name,
+        layerName: name
+      }))
+    ];
   }
   if (source.layerNames.length > 1) {
     return source.layerNames.map(name => ({

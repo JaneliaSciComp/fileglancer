@@ -65,13 +65,19 @@ let tab: {
   location: { href: string };
   closed: boolean;
   close: ReturnType<typeof vi.fn>;
+  document: Document;
 };
 let resolveCreate: (value: unknown) => void;
 let rejectCreate: (reason: unknown) => void;
 
 beforeEach(() => {
   currentDirLink = undefined;
-  tab = { location: { href: '' }, closed: false, close: vi.fn() };
+  tab = {
+    location: { href: '' },
+    closed: false,
+    close: vi.fn(),
+    document: document.implementation.createHTMLDocument()
+  };
   vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
   refetch.mockReset().mockResolvedValue(undefined);
   mutateAsync.mockReset().mockImplementation(
@@ -112,7 +118,7 @@ describe('useDataToolLinks viewer click without a data link', () => {
     expect(tab.close).not.toHaveBeenCalled();
   });
 
-  it('closes the pre-opened tab when the data link creation fails', async () => {
+  it('shows the error in the pre-opened tab when the data link creation fails', async () => {
     const apiRef: { current: Api | null } = { current: null };
     render(<Harness apiRef={apiRef} urls={{ copy: '', neuroglancer: '' }} />);
 
@@ -124,7 +130,10 @@ describe('useDataToolLinks viewer click without a data link', () => {
       rejectCreate(new Error('boom'));
       await done;
     });
-    expect(tab.close).toHaveBeenCalledOnce();
+    expect(tab.close).not.toHaveBeenCalled();
+    expect(tab.document.body.textContent).toContain(
+      'Error creating data link: boom'
+    );
   });
 
   it('falls back to an anchor click when the user closed the pre-opened tab', async () => {
@@ -150,6 +159,38 @@ describe('useDataToolLinks viewer click without a data link', () => {
       await done;
     });
     expect(tab.location.href).toBe('');
+    expect(anchorClick).toHaveBeenCalledOnce();
+    anchorClick.mockRestore();
+  });
+
+  it('closes the pre-opened tab and opens a desktop app link from this tab', async () => {
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const apiRef: { current: Api | null } = { current: null };
+    const { rerender } = render(
+      <Harness apiRef={apiRef} urls={{ copy: '', fiji: '' }} />
+    );
+
+    let done: Promise<void>;
+    act(() => {
+      done = apiRef.current!.handleToolClick('fiji');
+    });
+    await act(async () => {
+      resolveCreate({});
+    });
+    currentDirLink = { url: URLS.copy };
+    rerender(
+      <Harness
+        apiRef={apiRef}
+        urls={{ copy: URLS.copy, fiji: 'fiji://open?url=x' }}
+      />
+    );
+    await act(async () => {
+      await done;
+    });
+    expect(tab.location.href).toBe('');
+    expect(tab.close).toHaveBeenCalledOnce();
     expect(anchorClick).toHaveBeenCalledOnce();
     anchorClick.mockRestore();
   });

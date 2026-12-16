@@ -83,6 +83,26 @@ describe('channelRows', () => {
     ]);
   });
 
+  it('lists a label layer by name, not as the channel it pins', () => {
+    // NG gives a label image with a c axis the same localPosition as channel 0.
+    const label = {
+      name: 'cells',
+      type: 'segmentation',
+      source: 'http://x/files/K1/a.zarr/|zarr2:/labels/cells',
+      localPosition: [0]
+    };
+    const [source] = groupLayersBySource(
+      [channelLayer('GFP', 1), label],
+      [ds('K1', 'data/a.zarr')],
+      []
+    );
+    expect(channelRows(source, ['DAPI', 'GFP'])).toEqual([
+      { key: 'channel:0', label: 'DAPI', layerName: undefined },
+      { key: 'channel:1', label: 'GFP', layerName: 'GFP' },
+      { key: 'cells', label: 'cells', layerName: 'cells' }
+    ]);
+  });
+
   it('falls back to the layer names when a layer is not one channel', () => {
     const [source] = groupLayersBySource(
       [layer('a DAPI', 'K1', 'a.zarr'), layer('a GFP', 'K1', 'a.zarr')],
