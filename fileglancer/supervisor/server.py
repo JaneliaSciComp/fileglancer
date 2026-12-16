@@ -67,6 +67,7 @@ class Worker:
         self.lease_conn = None
         self.lease_started = 0.0
         self.release_deadline = None  # set when the lease's client disconnects
+        self.lease_end = None  # our copy of the lease socket, until "serving"
         self.spawned_at = time.monotonic()
         self.last_idle = time.monotonic()
         self.send_lock = threading.Lock()  # control-socket writes
@@ -357,20 +358,31 @@ class Supervisor:
                 self._lock.notify_all()
 
         # Hand the worker its end of a fresh socketpair, the client ours.
+        # Keep our copy of the worker's end until the worker acknowledges it:
+        # a new worker takes ~100ms to start reading, and macOS destroys a
+        # socket that is in flight with no other open descriptor as soon as
+        # any unix socket on the machine closes.
         client_end, worker_end = socket.socketpair()
         try:
             with worker.send_lock:
+                worker.lease_end = worker_end
                 send_msg(worker.control, {"op": "serve", "lease": lease_id},
                          fd=worker_end.fileno())
         except OSError as e:
             client_end.close()
+            self._drop_lease_end(worker)
             self._remove_worker(worker, f"serve failed: {e}")
             return {"ok": False, "code": "spawn_failed",
                     "error": f"worker unusable: {e}"}, None
-        finally:
-            worker_end.close()
         fd = client_end.detach()
         return {"ok": True, "lease": lease_id, "worker_pid": worker.pid}, fd
+
+    @staticmethod
+    def _drop_lease_end(worker: Worker) -> None:
+        """Close our copy of the worker's lease socket, if we still hold one."""
+        end, worker.lease_end = worker.lease_end, None
+        if end is not None:
+            end.close()
 
     def _next_lease(self, worker: Worker, conn: ClientConn) -> str:
         self._lease_seq += 1
@@ -578,7 +590,7 @@ class Supervisor:
         return worker
 
     def _worker_reader(self, worker: Worker) -> None:
-        """Read ready/idle messages from one worker until EOF, then reap it."""
+        """Read ready/serving/idle messages from one worker until EOF, then reap it."""
         while True:
             try:
                 msg, fds = recv_msg(worker.control)
@@ -593,6 +605,8 @@ class Supervisor:
             if op == "ready":
                 logger.debug("worker ready user=%s pid=%s uid=%s",
                              worker.user, worker.pid, msg.get("uid"))
+            elif op == "serving":
+                self._drop_lease_end(worker)
             elif op == "idle":
                 with self._lock:
                     worker.state = "idle"
@@ -601,6 +615,9 @@ class Supervisor:
                     worker.release_deadline = None
                     worker.last_idle = time.monotonic()
                     self._lock.notify_all()
+        # A worker that died before acknowledging never will; let go so the
+        # client sees EOF on its end.
+        self._drop_lease_end(worker)
         try:
             worker.process.wait(timeout=10)
         except Exception:

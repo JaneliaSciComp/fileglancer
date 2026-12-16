@@ -11,8 +11,9 @@ Protocol (see fileglancer.supervisor.protocol for framing):
     - A control socket to the supervisor arrives as the FGC_WORKER_FD fd.
     - The worker announces {"op": "ready"}, then serves one lease socket at a
       time: {"op": "serve"} delivers a lease fd via SCM_RIGHTS, the worker
-      runs the request/response loop on it until the client closes it, then
-      reports {"op": "idle"}. {"op": "shutdown"} exits.
+      acknowledges it with {"op": "serving"}, runs the request/response loop
+      on it until the client closes it, then reports {"op": "idle"}.
+      {"op": "shutdown"} exits.
     - With FGC_WORKER_MODE=legacy the request/response loop runs directly on
       the FGC_WORKER_FD socket (the pre-supervisor layout), where
       {"action": "shutdown"} triggers a clean exit.
@@ -1337,6 +1338,9 @@ def main():
             lease_sock = socket.fromfd(fds[0], socket.AF_UNIX, socket.SOCK_STREAM)
             for extra in fds:
                 os.close(extra)
+            # The supervisor holds its copy of this socket until we say we
+            # have ours (see Supervisor._acquire).
+            send_msg(control, {"op": "serving", "lease": msg.get("lease")})
             serve_lease(lease_sock, ctx)
             lease_sock.close()
             send_msg(control, {"op": "idle", "lease": msg.get("lease")})

@@ -290,6 +290,7 @@ def run_supervisor(sock_dir):
         started.append((sup, t))
         return cfg
 
+    _start.started = started
     yield _start
 
     for sup, t in started:
@@ -349,6 +350,13 @@ class TestSupervisorLifecycle:
             send_msg(lease, {"action": "get_profile", "file_share_paths": []})
             result, _ = recv_msg(lease)
             assert result["username"] == getpass.getuser()
+            # The supervisor does not keep its copy of the worker's lease
+            # socket once the worker has acknowledged it. This cannot show
+            # that it held the copy until then: the bug that needs the hold
+            # only occurs on macOS.
+            sup = run_supervisor.started[0][0]
+            assert wait_for(lambda: all(
+                w.lease_end is None for ws in sup._workers.values() for w in ws))
             lease.close()
             # Worker reports idle once the lease socket closes.
             assert wait_for(lambda: any(
@@ -528,6 +536,27 @@ class TestSupervisorLifecycle:
             lease.close()
         finally:
             watcher.close()
+
+    def test_worker_death_before_serving_gives_the_client_eof(self):
+        """A worker that dies without acknowledging its lease must not leave
+        the supervisor's copy of the lease socket holding the client's end open."""
+        from types import SimpleNamespace
+        sup = Supervisor(SupervisorConfig(socket_path="/nonexistent", unprivileged=True))
+        control, worker_control = socket.socketpair()
+        client_end, worker_end = socket.socketpair()
+        process = SimpleNamespace(pid=1, returncode=1, wait=lambda timeout=None: 1)
+        worker = server_module.Worker("alice", os.getuid(), process, control, None)
+        worker.lease_end = worker_end
+        del worker_end  # the supervisor's copy is now the only one
+        client_end.settimeout(5)
+        try:
+            worker_control.close()  # the worker dies
+            sup._worker_reader(worker)
+            assert worker.lease_end is None
+            assert client_end.recv(1) == b""
+        finally:
+            control.close()
+            client_end.close()
 
 
 class TestUserValidation:
