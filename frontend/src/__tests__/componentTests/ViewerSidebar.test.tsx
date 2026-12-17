@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 
 import { makeFakeBridge } from '@/__tests__/mocks/fakeNeuroglancer';
 import type { ViewEditState } from '@/hooks/useViewEditState';
-import type { ViewLayer } from '@/queries/viewQueries';
+import type { View, ViewLayer } from '@/queries/viewQueries';
 
 vi.mock('@/components/ui/Views/SidebarFileBrowser', () => ({
   default: () => null
@@ -42,7 +42,12 @@ vi.mock('@/components/ui/Views/DatasetRow', () => ({
   )
 }));
 
+vi.mock('@/components/ui/Views/SnapshotsList', () => ({
+  default: () => <div>snapshots list</div>
+}));
+
 import ViewerSidebar from '@/components/ui/Views/ViewerSidebar';
+import type { SidebarTab } from '@/components/ui/Views/ViewerSidebar';
 
 const layer = (name: string, key: string, prefix: string) => ({
   name,
@@ -81,7 +86,8 @@ beforeEach(() => {
     removeSource: vi.fn(),
     added: [],
     recordAdded: vi.fn(),
-    discard: vi.fn(),
+    changedThisSession: false,
+    undoSession: vi.fn(),
     markSaved: vi.fn(),
     markEdited: vi.fn(),
     rebaseline: vi.fn()
@@ -89,7 +95,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function setup() {
+function setup(status: 'ready' | 'unavailable' = 'ready', tab = 'sources') {
   const fake = makeFakeBridge({
     layers: [
       layer('a DAPI', 'K1', 'a.zarr'),
@@ -98,20 +104,65 @@ function setup() {
     ],
     selectedLayer: { layer: 'a GFP', visible: true }
   });
+  fake.bridge.status = status;
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ViewerSidebar
         bridge={fake.bridge}
+        autosave={{
+          status: 'idle',
+          error: null,
+          flush: vi.fn(),
+          adoptVersion: vi.fn(),
+          refreshVersion: vi.fn()
+        }}
         editState={editState}
         onClose={vi.fn()}
+        onRestored={vi.fn()}
         onTabChange={vi.fn()}
-        tab="sources"
+        tab={tab as SidebarTab}
+        view={{ snapshots: [] } as unknown as View}
         viewLayers={VIEW_LAYERS}
       />
     </QueryClientProvider>
   );
   return fake;
 }
+
+describe('ViewerSidebar without a ready bridge', () => {
+  it('offers only Snapshots, even if another tab was selected', () => {
+    setup('unavailable', 'add');
+    expect(screen.queryByRole('tab', { name: 'Add data' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Sources' })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Snapshots' })).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: 'Snapshots' })).toHaveClass(
+      'flex'
+    );
+    expect(
+      screen.getByRole('tabpanel', { name: 'Add data', hidden: true })
+    ).toHaveClass('hidden');
+  });
+
+  it('shows all three tabs when the bridge is ready', () => {
+    setup('ready');
+    for (const name of ['Add data', 'Sources', 'Snapshots']) {
+      expect(screen.getByRole('tab', { name })).toBeInTheDocument();
+    }
+  });
+});
+
+describe('ViewerSidebar Snapshots tab', () => {
+  it('has a Snapshots tab that shows the snapshots list', () => {
+    setup('ready', 'snapshots');
+    expect(screen.getByRole('tab', { name: 'Snapshots' })).toBeInTheDocument();
+    expect(screen.getByText('snapshots list')).toBeInTheDocument();
+  });
+
+  it('unmounts the list on other tabs, so an open rename is cancelled', () => {
+    setup('ready', 'sources');
+    expect(screen.queryByText('snapshots list')).not.toBeInTheDocument();
+  });
+});
 
 describe('ViewerSidebar Sources tab', () => {
   it('lists the datasets in the viewer', () => {

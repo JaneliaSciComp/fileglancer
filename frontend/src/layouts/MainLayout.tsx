@@ -34,7 +34,9 @@ const MainLayoutContent = () => {
   const bare = isConnectLoginPopup();
   // The embedded neuroglancer viewer renders its own collapsed top bar, so
   // suppress the global navbar there.
-  const isViewer = useMatch('/view/:readKey');
+  const isView = useMatch('/view/:readKey');
+  const isSnapshot = useMatch('/snapshot/:snapshotKey');
+  const isViewer = isView || isSnapshot;
 
   // Restore persisted theme on load. Lives here (always mounted) rather than in
   // the navbar so dark mode applies on routes that hide the navbar (the viewer).

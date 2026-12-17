@@ -1,7 +1,8 @@
+import json
 import tempfile
 import os
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta, UTC
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -1200,3 +1201,176 @@ def test_plain_postgresql_url_loads_installed_driver():
     dialect = make_url("postgresql://u:p@host/db").get_dialect()
     assert dialect.driver == "psycopg"
     dialect.import_dbapi()
+
+
+def test_view_layers_excludes_view_snapshot_rows(db_session):
+    view = create_view(db_session, "alice", "v", {"layers": []},
+                       [{"layer_index": 0, "fsp_name": "fsp", "path": "a.zarr"}])
+    snap = ViewSnapshotDB(view_id=view.id, key="snapkey00001", name="s",
+                          ng_state={"layers": []}, created_at=datetime.now(UTC))
+    snap.layers.append(ViewLayerDB(view_id=view.id, layer_index=0,
+                                   fsp_name="fsp", path="a.zarr"))
+    db_session.add(snap); db_session.commit(); db_session.refresh(view)
+    assert len(view.layers) == 1 and view.layers[0].snapshot_id is None
+    assert [s.key for s in view.snapshots] == ["snapkey00001"]
+    assert snap.broken is False and view.state_version == 0
+
+
+def _aware(dt):
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _view_with_two_layers(db_session):
+    state = {"layers": [{"name": f"l{i}", "source": f"{PROXY}/K{i}/p{i}|zarr2:"} for i in range(2)]}
+    rows = [{"layer_index": i, "fsp_name": "f", "path": f"p{i}", "sharing_key": f"K{i}",
+             "url_prefix": f"p{i}"} for i in range(2)]
+    return create_view(db_session, "alice", "v", state, rows)
+
+
+def test_create_view_snapshot_copies_state_and_rows(db_session):
+    view = _view_with_two_layers(db_session)
+    snap = create_view_snapshot(db_session, view, "Figure 3")
+    assert snap.name == "Figure 3" and snap.ng_state == view.ng_state
+    assert len(snap.layers) == 2 and len(view.layers) == 2
+    assert {l.view_id for l in snap.layers} == {view.id}
+    assert snap.key not in (view.short_key, view.read_key, view.edit_key)
+
+
+def test_create_view_snapshot_from_snapshot_leaves_view_alone(db_session):
+    view = _view_with_two_layers(db_session)
+    first = create_view_snapshot(db_session, view, "one")
+    live_state, version, updated = dict(view.ng_state), view.state_version, view.updated_at
+    moved = {**first.ng_state, "layers": first.ng_state["layers"][:1], "position": [1, 2, 3], "title": "x"}
+    second = branch_view_snapshot(db_session, view, first, moved, "two", proxy_url=PROXY)
+    assert second.ng_state["position"] == [1, 2, 3] and "title" not in second.ng_state
+    assert len(second.layers) == 1 and len(first.layers) == 2      # removed layer dropped; source intact
+    assert "position" not in first.ng_state
+    assert (view.ng_state, view.state_version, view.updated_at) == (live_state, version, updated)
+    assert len(view.layers) == 2
+
+
+def test_create_view_with_snapshot_flag(db_session):
+    view = create_view(db_session, "alice", "v", {"layers": []}, [], snapshot_name="Created 2026-12-01")
+    assert [s.name for s in view.snapshots] == ["Created 2026-12-01"]
+
+
+def test_rename_only_update_keeps_state_version(db_session):
+    view = _view_with_two_layers(db_session)
+    update_view(db_session, view, name="renamed")
+    assert view.state_version == 0
+    update_view(db_session, view, ng_state={"layers": []})
+    assert view.state_version == 1
+
+
+def test_update_view_rejects_stale_version(db_session):
+    view = _view_with_two_layers(db_session)
+    update_view(db_session, view, ng_state={"layers": []})           # -> 1
+    with pytest.raises(StaleViewError):
+        update_view(db_session, view, ng_state={"layers": [], "x": 1},
+                    expected_state_version=0)
+    assert "x" not in view.ng_state and view.state_version == 1
+
+
+def test_remove_view_sources_bumps_state_version(db_session):
+    view = _view_with_two_layers(db_session)
+    assert remove_view_sources(db_session, view, [(view.layers[0].fsp_name, view.layers[0].path)])
+    assert view.state_version == 1
+
+
+def test_delete_last_view_snapshot_restarts_clock(db_session):
+    view = _view_with_two_layers(db_session)
+    snap = create_view_snapshot(db_session, view)
+    view.updated_at = datetime.now(UTC) - timedelta(days=90); db_session.commit()
+    delete_view_snapshot(db_session, snap)
+    assert datetime.now(UTC) - _aware(view.updated_at) < timedelta(minutes=1)
+
+
+def test_restore_view_snapshot_replaces_state_and_rows(db_session):
+    view = _view_with_two_layers(db_session)
+    snap = create_view_snapshot(db_session, view)
+    update_view(db_session, view, ng_state={"layers": []}, proxy_url=PROXY)
+    restore_view_snapshot(db_session, view, snap)
+    assert view.ng_state == snap.ng_state and len(view.layers) == 2
+    assert len(snap.layers) == 2 and view.state_version == 2
+
+
+def _snapshot_only_dataset(db_session, fsp):
+    """A View whose only use of the dataset is its snapshot (live row removed)."""
+    pp = _pp(db_session, fsp, "snap.zarr")
+    state = {"layers": [{"name": "s", "source": _src(pp)}]}
+    view = create_view(db_session, "u", "v", state, [_row(pp, 0)])
+    snap = create_view_snapshot(db_session, view, "s")
+    assert remove_view_sources(db_session, view, [(fsp.name, "snap.zarr")])
+    assert view.layers == [] and len(snap.layers) == 1
+    return view, snap, pp
+
+
+def test_mark_broken_reaches_view_snapshot_rows(db_session, fsp):
+    view, snap, pp = _snapshot_only_dataset(db_session, fsp)
+    assert mark_view_layers_broken(db_session, pp.id) == 1
+    assert snap.broken is True and not any(l.broken for l in view.layers)
+
+
+def test_delete_guard_lists_view_used_only_by_snapshot(db_session, fsp):
+    view, snap, pp = _snapshot_only_dataset(db_session, fsp)
+    assert [v.id for v in get_views_for_data_link(db_session, pp.id)] == [view.id]
+
+
+def test_appears_in_views_skips_view_used_only_by_snapshot(db_session, fsp):
+    view, snap, pp = _snapshot_only_dataset(db_session, fsp)
+    assert get_views_for_dataset(db_session, "u", fsp.name, "snap.zarr") == []
+
+
+def test_relink_repairs_view_snapshot(db_session, fsp):
+    view, snap, pp = _snapshot_only_dataset(db_session, fsp)
+    _break(db_session, pp)
+    new_pp = _pp(db_session, fsp, "snap.zarr")
+    views = get_relinkable_views(db_session, "u", pp.fsp_name, pp.path)
+    assert relink_broken_layers(db_session, views, new_pp) == [view]
+    assert snap.broken is False
+    assert data_link_segment(new_pp.sharing_key, new_pp.url_prefix) in json.dumps(snap.ng_state)
+    assert data_link_segment(pp.sharing_key, pp.url_prefix) not in json.dumps(snap.ng_state)
+
+
+def test_restore_broken_snapshot_keeps_dataset_identity(db_session, fsp):
+    view, snap, pp = _snapshot_only_dataset(db_session, fsp)
+    mark_view_layers_broken(db_session, pp.id)
+    restore_view_snapshot(db_session, view, snap)
+    row = next(l for l in view.layers if l.broken)
+    assert (row.fsp_name, row.path, row.sharing_key, row.url_prefix) == \
+           (pp.fsp_name, pp.path, pp.sharing_key, pp.url_prefix)
+
+
+def _view(db_session, age_days=0):
+    view = _view_with_two_layers(db_session)
+    view.updated_at = datetime.now(UTC) - timedelta(days=age_days)
+    db_session.commit()
+    return view
+
+
+def test_purge_deletes_only_old_scratch_views(db_session):
+    old_scratch = _view(db_session, age_days=31)
+    fresh_scratch = _view(db_session, age_days=29)
+    old_kept = _view(db_session, age_days=400)
+    create_view_snapshot(db_session, old_kept)
+    old_kept.updated_at = datetime.now(UTC) - timedelta(days=400)
+    db_session.commit()
+    ids = (old_scratch.id, fresh_scratch.id, old_kept.id)
+    assert purge_expired_scratch_views(db_session) == 1
+    remaining = {v.id for v in db_session.query(ViewDB).all()}
+    assert remaining == {ids[1], ids[2]}
+    assert db_session.query(ViewLayerDB).filter_by(view_id=ids[0]).count() == 0
+
+
+def test_purge_handles_naive_datetimes(db_session):
+    _view(db_session, age_days=0)  # SQLite round-trips updated_at naive
+    assert purge_expired_scratch_views(db_session) == 0
+
+
+def test_view_survives_purge_after_last_snapshot_deleted(db_session):
+    v = _view(db_session, age_days=90)
+    snap = create_view_snapshot(db_session, v)
+    v.updated_at = datetime.now(UTC) - timedelta(days=90)
+    db_session.commit()
+    delete_view_snapshot(db_session, snap)
+    assert purge_expired_scratch_views(db_session) == 0

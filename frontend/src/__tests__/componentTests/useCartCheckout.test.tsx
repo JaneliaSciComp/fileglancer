@@ -93,7 +93,24 @@ describe('useCartCheckout', () => {
       expect.objectContaining({ fsp_name: 'f', path: '/b' })
     );
     expect(createViewAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'My View', ng_state: { layers: [] } })
+      expect.objectContaining({
+        name: 'My View',
+        ng_state: { layers: [] },
+        snapshot_name: expect.stringMatching(/^Created \d{4}-\d{2}-\d{2}$/)
+      })
+    );
+  });
+
+  it('sends no snapshot_name for a scratch View (snapshot: false)', async () => {
+    const { result } = renderHook(() => useCartCheckout(), { wrapper });
+    await result.current.checkout(
+      [{ fsp_name: 'f', path: '/a', label: 'A' }],
+      'My View',
+      undefined,
+      { snapshot: false }
+    );
+    expect(createViewAsync.mock.lastCall![0]).not.toHaveProperty(
+      'snapshot_name'
     );
   });
 

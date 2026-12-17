@@ -211,15 +211,26 @@ export function useCartCheckout() {
     async (
       rawDatasets: CartItem[],
       name: string,
-      urlPrefixes?: UrlPrefixes
+      urlPrefixes?: UrlPrefixes,
+      // snapshot: false makes a scratch View, with no initial snapshot.
+      options: { snapshot?: boolean } = {}
     ): Promise<View> => {
+      const { snapshot = true } = options;
       const resolved = await resolveCartDatasets(rawDatasets, urlPrefixes);
       const { ng_state, layers } = await buildViewState(resolved, {
         disableHeuristicalLayerTypeDetection,
         useLegacyMultichannelApproach,
         disableNeuroglancerStateGeneration
       });
-      return createViewMutation.mutateAsync({ name, ng_state, layers });
+      const d = new Date();
+      const p = (n: number) => String(n).padStart(2, '0');
+      const snapshot_name = `Created ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      return createViewMutation.mutateAsync({
+        name,
+        ng_state,
+        layers,
+        ...(snapshot && { snapshot_name })
+      });
     },
     [
       resolveCartDatasets,

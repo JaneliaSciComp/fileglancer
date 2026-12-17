@@ -150,7 +150,7 @@ export const tourSteps: StepOptions[] = [
   {
     id: 'views-page',
     title: 'Your Views',
-    text: 'Your saved Views are listed on the Views page. Open, rename, or delete them, or remove datasets from a View.',
+    text: 'Views save automatically. Your Views are listed on the Views page, where you can open, rename, or delete them. Take a snapshot of a View to keep a version and get a link that never changes. Scratch Views are deleted 30 days after their last change; take a snapshot to keep one.',
     attachTo: { element: '[data-tour="views-page"]', on: 'bottom' },
     buttons: [backButton, takeAnotherTourButton, exitButton]
   }
