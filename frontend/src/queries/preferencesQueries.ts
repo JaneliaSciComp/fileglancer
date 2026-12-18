@@ -54,6 +54,7 @@ type PreferencesApiResponse = {
   neuroglancerButtonTarget?: { value: NeuroglancerButtonTarget };
   isFilteredByGroups?: { value: boolean };
   showTutorial?: { value: boolean };
+  createPolicy?: { value: 'group-writable' | null };
   defaultExtraArgs?: { value: string };
   apptainerCacheDir?: { value: string };
   zone?: { value: ZonePreference[] };
@@ -92,6 +93,7 @@ export type PreferencesQueryData = {
   showTutorial: boolean;
   defaultExtraArgs: string;
   apptainerCacheDir: string;
+  createPolicy: 'group-writable' | null;
   neuroglancerCart: CartItem[];
 };
 
@@ -268,6 +270,11 @@ const createTransformPreferences = (
       showTutorial: rawData.showTutorial?.value ?? true,
       defaultExtraArgs: rawData.defaultExtraArgs?.value || '',
       apptainerCacheDir: rawData.apptainerCacheDir?.value || '',
+      // Any other stored value would be sent as a header the server rejects.
+      createPolicy:
+        rawData.createPolicy?.value === 'group-writable'
+          ? 'group-writable'
+          : null,
       // ponytail: cart lives in the generic preference blob (no new table/endpoint);
       // a table only if it ever needs indexing or cross-user sharing.
       neuroglancerCart: rawData.neuroglancerCart?.value ?? []
