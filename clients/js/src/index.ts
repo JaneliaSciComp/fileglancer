@@ -27,6 +27,11 @@ export interface FileglancerClientOptions {
   autoConnect?: boolean;
   /** Window features string for the login popup. */
   popupFeatures?: string;
+  /**
+   * Files and folders this client creates are made group-writable. See the
+   * "Create policy" section of docs/ProgrammaticAPI.md.
+   */
+  createPolicy?: 'group-writable';
 }
 
 export interface AuthStatus {
@@ -104,6 +109,7 @@ export class FileglancerClient {
   private readonly baseOrigin: string;
   private readonly autoConnect: boolean;
   private readonly popupFeatures: string;
+  private readonly createPolicy?: string;
 
   constructor(options: FileglancerClientOptions) {
     if (!options?.baseUrl) {
@@ -113,6 +119,15 @@ export class FileglancerClient {
     this.baseOrigin = new URL(this.baseUrl).origin;
     this.autoConnect = options.autoConnect ?? true;
     this.popupFeatures = options.popupFeatures ?? DEFAULT_POPUP_FEATURES;
+    this.createPolicy = options.createPolicy;
+  }
+
+  // Sent by the create methods only: a custom header on a cross-origin GET
+  // would make the browser preflight every read.
+  private createPolicyHeaders(): Record<string, string> {
+    return this.createPolicy
+      ? { 'Fileglancer-Create-Policy': this.createPolicy }
+      : {};
   }
 
   // --- Authentication --------------------------------------------------------
@@ -258,7 +273,7 @@ export class FileglancerClient {
     data: WriteData,
     options: { ifMatch?: string; ifUnmodifiedSince?: string } = {}
   ): Promise<{ bytes_written: number }> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = this.createPolicyHeaders();
     if (options.ifMatch) {
       headers['If-Match'] = options.ifMatch;
     }
@@ -277,7 +292,10 @@ export class FileglancerClient {
   async createDirectory(fsp: string, subpath: string): Promise<void> {
     const res = await this.request(this.filesUrl('/api/files/', fsp, subpath), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...this.createPolicyHeaders()
+      },
       body: JSON.stringify({ type: 'directory' })
     });
     await this.assertOk(res);
@@ -287,7 +305,10 @@ export class FileglancerClient {
   async createFile(fsp: string, subpath: string): Promise<void> {
     const res = await this.request(this.filesUrl('/api/files/', fsp, subpath), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...this.createPolicyHeaders()
+      },
       body: JSON.stringify({ type: 'file' })
     });
     await this.assertOk(res);
