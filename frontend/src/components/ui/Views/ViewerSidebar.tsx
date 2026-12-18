@@ -27,6 +27,7 @@ type ViewerSidebarProps = {
   readonly autosave: ViewAutosave;
   /** The View the server returned after a snapshot restore. */
   readonly onRestored: (view: View) => void;
+  readonly onTakeSnapshot: () => void;
   readonly onClose: () => void;
   readonly tab: SidebarTab;
   readonly onTabChange: (tab: SidebarTab) => void;
@@ -44,6 +45,7 @@ export default function ViewerSidebar({
   view,
   autosave,
   onRestored,
+  onTakeSnapshot,
   onClose,
   tab,
   onTabChange
@@ -229,6 +231,7 @@ export default function ViewerSidebar({
           <SnapshotsList
             autosave={autosave}
             onRestored={onRestored}
+            onTakeSnapshot={onTakeSnapshot}
             view={view}
           />
         ) : null}

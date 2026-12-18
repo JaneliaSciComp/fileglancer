@@ -120,6 +120,7 @@ function setup(status: 'ready' | 'unavailable' = 'ready', tab = 'sources') {
         onClose={vi.fn()}
         onRestored={vi.fn()}
         onTabChange={vi.fn()}
+        onTakeSnapshot={vi.fn()}
         tab={tab as SidebarTab}
         view={{ snapshots: [] } as unknown as View}
         viewLayers={VIEW_LAYERS}

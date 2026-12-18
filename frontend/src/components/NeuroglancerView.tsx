@@ -6,7 +6,6 @@ import toast from 'react-hot-toast';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { PiClockCounterClockwise, PiDotsSixVerticalBold } from 'react-icons/pi';
 import {
-  HiCamera,
   HiOutlineShare,
   HiOutlineDownload,
   HiOutlineExternalLink,
@@ -278,7 +277,7 @@ function ViewerPage({ snapshot = false }: NeuroglancerViewProps) {
     }
   };
 
-  /** Snapshots the live View, then shows the list it joined. */
+  /** Snapshots the live View. Called from the Snapshots tab. */
   const handleSnapshotView = async () => {
     if (!ownedView) {
       return;
@@ -295,7 +294,6 @@ function ViewerPage({ snapshot = false }: NeuroglancerViewProps) {
         name: defaultSnapshotName()
       });
       toast.success('Snapshot taken');
-      setSidebarTab('snapshots');
     } catch (error) {
       toast.error(`Couldn't take snapshot: ${errorText(error)}`);
     }
@@ -396,14 +394,6 @@ function ViewerPage({ snapshot = false }: NeuroglancerViewProps) {
         <div className="flex shrink-0 items-center gap-4">
           <div className="flex items-center gap-1">
             {/* Snapshots are made server-side, so they need no bridge. */}
-            {canEdit && ownedView ? (
-              <ToolbarIconButton
-                disabled={stale || createViewSnapshotMutation.isPending}
-                icon={HiCamera}
-                label="Take snapshot"
-                onClick={() => void handleSnapshotView()}
-              />
-            ) : null}
             {canEdit && ownedView ? (
               <ToolbarIconButton
                 icon={PiClockCounterClockwise}
@@ -542,6 +532,7 @@ function ViewerPage({ snapshot = false }: NeuroglancerViewProps) {
                   onClose={() => setSidebarTab(null)}
                   onRestored={handleRestored}
                   onTabChange={setSidebarTab}
+                  onTakeSnapshot={() => void handleSnapshotView()}
                   tab={sidebarTab}
                   view={ownedView}
                   viewLayers={ownedView?.layers ?? []}

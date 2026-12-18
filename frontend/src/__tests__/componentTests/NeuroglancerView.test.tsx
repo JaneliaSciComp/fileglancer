@@ -133,10 +133,12 @@ vi.mock('@/components/ui/Views/ViewerSidebar', () => ({
     bridge,
     editState,
     onRestored,
+    onTakeSnapshot,
     tab,
     viewLayers
   }: {
     onRestored: (v: unknown) => void;
+    onTakeSnapshot: () => void;
     tab: string;
     viewLayers: { path: string | null }[];
     bridge: { setState: (s: Record<string, unknown>) => void };
@@ -159,6 +161,9 @@ vi.mock('@/components/ui/Views/ViewerSidebar', () => ({
         type="button"
       >
         fake restore
+      </button>
+      <button onClick={onTakeSnapshot} type="button">
+        fake take snapshot
       </button>
       <button onClick={() => editState.addSources(['plainKey'])} type="button">
         fake add unsupported
@@ -832,20 +837,19 @@ describe('NeuroglancerView', () => {
       ).toHaveAttribute('data-tab', 'snapshots');
     });
 
-    it('Take snapshot creates one and opens the Snapshots tab', async () => {
+    it('takes a snapshot from the Snapshots tab, with no toolbar button for it', async () => {
       createSnapshot.mockReset();
       createSnapshot.mockResolvedValue({});
       renderViewer();
-      await userEvent.click(
-        screen.getByRole('button', { name: 'Take snapshot' })
-      );
+      expect(
+        screen.queryByRole('button', { name: 'Take snapshot' })
+      ).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Snapshots' }));
+      await userEvent.click(screen.getByText('fake take snapshot'));
       expect(createSnapshot).toHaveBeenCalledWith({
         short_key: 'sk1',
         name: expect.stringMatching(/^Snapshot \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
       });
-      expect(
-        await screen.findByRole('complementary', { name: 'View data sidebar' })
-      ).toHaveAttribute('data-tab', 'snapshots');
     });
 
     it('does not offer Snapshots to a non-owner', () => {

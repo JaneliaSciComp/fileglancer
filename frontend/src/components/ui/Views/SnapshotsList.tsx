@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { IconButton, Menu, Typography } from '@material-tailwind/react';
+import { HiCamera } from 'react-icons/hi';
 import {
   HiOutlineEllipsisHorizontalCircle,
   HiOutlineTrash
@@ -21,19 +22,22 @@ type SnapshotsListProps = {
   readonly view: View;
   readonly autosave: ViewAutosave;
   readonly onRestored: (view: View) => void;
+  readonly onTakeSnapshot: () => void;
 };
 
 const RESTORE_WARNING =
   "This replaces the View's current display. Take a snapshot first to keep it.";
 const LAST_SNAPSHOT_WARNING = `This View will become a scratch View and be deleted ${SCRATCH_VIEW_MAX_AGE_DAYS} days after its last change.`;
 
-/** The View's snapshots: restore, copy link, rename, delete. */
+/** The View's snapshots: take, restore, copy link, rename, delete. */
 export default function SnapshotsList({
   view,
   autosave,
-  onRestored
+  onRestored,
+  onTakeSnapshot
 }: SnapshotsListProps) {
   const {
+    createViewSnapshotMutation,
     renameViewSnapshotMutation,
     deleteViewSnapshotMutation,
     restoreViewSnapshotMutation
@@ -95,6 +99,15 @@ export default function SnapshotsList({
   const isLast = view.snapshots.length === 1;
   return (
     <div className="flex flex-col gap-3">
+      <FgButton
+        className="self-start"
+        disabled={disabled || createViewSnapshotMutation.isPending}
+        icon={HiCamera}
+        onClick={onTakeSnapshot}
+        size="sm"
+      >
+        Take snapshot
+      </FgButton>
       {snapshots.length === 0 ? (
         <Typography className="text-foreground/70">
           No snapshots yet. A View with no snapshots is deleted{' '}

@@ -11,6 +11,7 @@ const deleteSnapshot = vi.fn();
 const restoreSnapshot = vi.fn();
 vi.mock('@/contexts/ViewsContext', () => ({
   useViewsContext: () => ({
+    createViewSnapshotMutation: { isPending: false },
     renameViewSnapshotMutation: { mutateAsync: renameSnapshot },
     deleteViewSnapshotMutation: { mutateAsync: deleteSnapshot },
     restoreViewSnapshotMutation: { mutateAsync: restoreSnapshot }
@@ -48,9 +49,11 @@ const TWO = [
 
 let flush: Mock<() => Promise<void>>;
 let onRestored: Mock<(v: View) => void>;
+let onTakeSnapshot: Mock<() => void>;
 function setup(snapshots = TWO, status: ViewAutosave['status'] = 'idle') {
   flush = vi.fn(async () => {});
   onRestored = vi.fn();
+  onTakeSnapshot = vi.fn();
   const autosave: ViewAutosave = {
     status,
     error: null,
@@ -62,6 +65,7 @@ function setup(snapshots = TWO, status: ViewAutosave['status'] = 'idle') {
     <SnapshotsList
       autosave={autosave}
       onRestored={onRestored}
+      onTakeSnapshot={onTakeSnapshot}
       view={makeView(snapshots)}
     />
   );
@@ -82,6 +86,19 @@ beforeEach(() => {
 });
 
 describe('SnapshotsList', () => {
+  it('offers Take snapshot', async () => {
+    const user = setup([]);
+    await user.click(screen.getByRole('button', { name: 'Take snapshot' }));
+    expect(onTakeSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables Take snapshot once the View is stale', () => {
+    setup([], 'stale');
+    expect(
+      screen.getByRole('button', { name: 'Take snapshot' })
+    ).toBeDisabled();
+  });
+
   it('lists snapshots newest first with a broken marker', () => {
     setup();
     const names = screen
