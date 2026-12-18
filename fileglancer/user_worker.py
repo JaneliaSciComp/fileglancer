@@ -667,8 +667,8 @@ def _action_validate_paths(request: dict, ctx: WorkerContext) -> dict:
     return {"errors": errors}
 
 
-@action("create_dirs", needs_fsps=True)
-def _action_create_dirs(request: dict, ctx: WorkerContext) -> dict:
+@action("create_app_param_dirs", needs_fsps=True)
+def _action_create_app_param_dirs(request: dict, ctx: WorkerContext) -> dict:
     """Create directories for app params with exists=false.
 
     Runs as the target user in the setuid worker. Each path is expanded ('~'
