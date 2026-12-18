@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import asyncio
 import time
@@ -268,12 +269,19 @@ def test_supervisor_imports_only_stdlib():
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def run_supervisor(tmp_path):
-    """Factory starting a Supervisor thread on a socket under tmp_path."""
+def sock_dir():
+    """Short directory for unix sockets: tmp_path overflows sun_path on macOS."""
+    with tempfile.TemporaryDirectory(prefix="fg") as d:
+        yield d
+
+
+@pytest.fixture
+def run_supervisor(sock_dir):
+    """Factory starting a Supervisor thread on a socket under sock_dir."""
     started = []
 
     def _start(**overrides):
-        overrides.setdefault("socket_path", str(tmp_path / "sup.sock"))
+        overrides.setdefault("socket_path", os.path.join(sock_dir, "sup.sock"))
         cfg = SupervisorConfig(unprivileged=True, log_level="DEBUG", **overrides)
         sup = Supervisor(cfg)
         t = threading.Thread(target=sup.run, daemon=True)
@@ -282,11 +290,13 @@ def run_supervisor(tmp_path):
         started.append((sup, t))
         return cfg
 
+    _start.started = started
     yield _start
 
     for sup, t in started:
         sup.stop()
         t.join(timeout=15)
+        assert not t.is_alive(), "supervisor thread did not stop"
 
 
 def connect(cfg):
@@ -340,6 +350,13 @@ class TestSupervisorLifecycle:
             send_msg(lease, {"action": "get_profile", "file_share_paths": []})
             result, _ = recv_msg(lease)
             assert result["username"] == getpass.getuser()
+            # The supervisor does not keep its copy of the worker's lease
+            # socket once the worker has acknowledged it. This cannot show
+            # that it held the copy until then: the bug that needs the hold
+            # only occurs on macOS.
+            sup = run_supervisor.started[0][0]
+            assert wait_for(lambda: all(
+                w.lease_end is None for ws in sup._workers.values() for w in ws))
             lease.close()
             # Worker reports idle once the lease socket closes.
             assert wait_for(lambda: any(
@@ -520,6 +537,27 @@ class TestSupervisorLifecycle:
         finally:
             watcher.close()
 
+    def test_worker_death_before_serving_gives_the_client_eof(self):
+        """A worker that dies without acknowledging its lease must not leave
+        the supervisor's copy of the lease socket holding the client's end open."""
+        from types import SimpleNamespace
+        sup = Supervisor(SupervisorConfig(socket_path="/nonexistent", unprivileged=True))
+        control, worker_control = socket.socketpair()
+        client_end, worker_end = socket.socketpair()
+        process = SimpleNamespace(pid=1, returncode=1, wait=lambda timeout=None: 1)
+        worker = server_module.Worker("alice", os.getuid(), process, control, None)
+        worker.lease_end = worker_end
+        del worker_end  # the supervisor's copy is now the only one
+        client_end.settimeout(5)
+        try:
+            worker_control.close()  # the worker dies
+            sup._worker_reader(worker)
+            assert worker.lease_end is None
+            assert client_end.recv(1) == b""
+        finally:
+            control.close()
+            client_end.close()
+
 
 class TestUserValidation:
 
@@ -610,7 +648,7 @@ class TestUserValidation:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def embedded_settings(tmp_path, monkeypatch):
+def embedded_settings(tmp_path, sock_dir, monkeypatch):
     from fileglancer.settings import Settings
     from fileglancer import worker_pool as wp
     monkeypatch.setattr(wp, "_fetch_fsp_rows", lambda db_url: [
@@ -619,7 +657,7 @@ def embedded_settings(tmp_path, monkeypatch):
         db_url="sqlite://",
         file_share_mounts=[],
         supervisor_mode="embedded",
-        supervisor_socket=str(tmp_path / "embedded.sock"),
+        supervisor_socket=os.path.join(sock_dir, "embedded.sock"),
     )
 
 
@@ -745,7 +783,7 @@ class TestSupervisedWorkerPool:
             await pool.stop()
 
 
-def test_access_flags_with_unprivileged_supervisor_fails_startup(tmp_path):
+def test_access_flags_with_unprivileged_supervisor_fails_startup(tmp_path, sock_dir):
     """use_access_flags=true + a supervisor that reports privileged=false
     must fail app startup with a message naming the socket and mode."""
     from fastapi.testclient import TestClient
@@ -762,7 +800,7 @@ def test_access_flags_with_unprivileged_supervisor_fails_startup(tmp_path):
         okta_client_secret="secret",
         cluster={"executor": "lsf"},
         supervisor_mode="embedded",
-        supervisor_socket=str(tmp_path / "sup.sock"),
+        supervisor_socket=os.path.join(sock_dir, "sup.sock"),
     )
     app = create_app(settings)
     with pytest.raises(RuntimeError, match="privileged"):

@@ -86,6 +86,11 @@ def pytest_sessionstart(session):
     # Endpoint tests are single-user and run actions in-process; worker and
     # supervisor tests opt into embedded mode explicitly.
     os.environ['FGC_SUPERVISOR_MODE'] = 'inprocess'
+    # Some tests run real git against github.com for a repo that does not
+    # exist. Without this, git answers the auth challenge through the
+    # developer's credential helper (a keychain pop-up on macOS).
+    os.environ['GIT_CONFIG_GLOBAL'] = os.devnull
+    os.environ['GIT_CONFIG_NOSYSTEM'] = '1'
 
 def same_path(a: str, b: str) -> bool:
     """Compare two paths that should point at the same place.
