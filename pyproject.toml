@@ -194,7 +194,7 @@ depends-on = [
 [tool.pixi.dependencies]
 python = ">=3.12.0"
 pip = ">=25.0.1,<26"
-nodejs = ">=22.12.0,<23"
+nodejs = ">=24,<25"
 alembic = ">=1.17.0,<2"
 atlassian-python-api = ">=4.0.7,<5"
 authlib = ">=1.6.5,<2"
