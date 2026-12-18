@@ -6,6 +6,10 @@ import { mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+// The web server inherits this umask. Pinned so that tests of file modes do
+// not depend on the umask of the shell that runs them.
+process.umask(0o022);
+
 // Create temp directory for this test run
 // Use fixed directory path so file share paths remain consistent across runs
 // This is especially important in non-CI mode when reuseExistingServer is true
