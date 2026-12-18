@@ -22,7 +22,9 @@ This package lives in the Fileglancer repo under `clients/js`. Build it with `np
 import { FileglancerClient, AuthRequiredError } from '@fileglancer/client';
 
 const fg = new FileglancerClient({
-  baseUrl: 'https://fileglancer.int.janelia.org'
+  baseUrl: 'https://fileglancer.int.janelia.org',
+  // Optional: make the files and folders this client creates group-writable.
+  createPolicy: 'group-writable'
 });
 
 // Optional: pre-warm the session at app startup (no popup, no user gesture).
@@ -74,6 +76,8 @@ async function onSaveClick() {
 | `remove(fsp, subpath)` | Delete a file or empty directory. |
 
 `fsp` is a file-share-path name (from `getFileSharePaths()`); `subpath` is the path within that share.
+
+When the `createPolicy` option is set, `writeFile`, `createDirectory` and `createFile` send the `Fileglancer-Create-Policy` header. No other method sends it.
 
 ### Errors
 

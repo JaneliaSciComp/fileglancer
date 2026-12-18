@@ -102,6 +102,8 @@ async function onSaveClick() {
 }
 ```
 
+To make everything the client creates group-writable, pass `createPolicy: 'group-writable'` to the constructor; see [Create policy](#create-policy).
+
 See `clients/js/README.md` for the full method list and error handling.
 
 ## Security summary
