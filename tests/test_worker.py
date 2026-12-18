@@ -19,7 +19,7 @@ from fileglancer.user_worker import (
     _ACTIONS,
     ACTIONS_NEEDING_FSPS,
     _action_validate_proxied_path,
-    _action_create_dirs,
+    _action_create_app_param_dirs,
     _action_validate_paths,
     _action_cancel,
     serve_lease,
@@ -691,8 +691,8 @@ class TestValidateProxiedPathAction:
         assert result == {"ok": True}
 
 
-class TestCreateDirsAction:
-    """create_dirs makes directories within a share, refusing anything outside."""
+class TestCreateAppParamDirsAction:
+    """create_app_param_dirs makes directories within a share, refusing anything outside."""
 
     def _ctx(self, mount_path):
         fsp = FileSharePath(zone="test", name="cd", mount_path=str(mount_path))
@@ -701,7 +701,7 @@ class TestCreateDirsAction:
     def test_creates_missing_directory(self, tmp_path):
         ctx, fsp = self._ctx(tmp_path)
         target = tmp_path / "logs" / "run1"
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": str(target)}}, fsp), ctx)
         assert result == {"errors": {}}
         assert target.is_dir()
@@ -710,7 +710,7 @@ class TestCreateDirsAction:
         ctx, fsp = self._ctx(tmp_path)
         target = tmp_path / "logs"
         target.mkdir()
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": str(target)}}, fsp), ctx)
         assert result == {"errors": {}}
         assert target.is_dir()
@@ -720,7 +720,7 @@ class TestCreateDirsAction:
         share.mkdir()
         ctx, fsp = self._ctx(share)
         outside = tmp_path / "outside" / "dir"
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": str(outside)}}, fsp), ctx)
         assert "0" in result["errors"]
         assert not outside.exists()
@@ -729,7 +729,7 @@ class TestCreateDirsAction:
         # Point HOME at a share so '~' resolves inside it.
         monkeypatch.setenv("HOME", str(tmp_path))
         ctx, fsp = self._ctx(tmp_path)
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": "~/.fileglancer/logs"}}, fsp), ctx)
         assert result == {"errors": {}}
         assert (tmp_path / ".fileglancer" / "logs").is_dir()

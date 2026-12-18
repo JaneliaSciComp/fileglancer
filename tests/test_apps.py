@@ -2928,7 +2928,7 @@ class TestSubmitJobAssembly:
             calls.append((action, kwargs))
             if action == "validate_paths":
                 return {"errors": validate_errors or {}}
-            if action == "create_dirs":
+            if action == "create_app_param_dirs":
                 return {"errors": {}}
             if action == "submit":
                 return dict(self.WORKER_RESULT)
