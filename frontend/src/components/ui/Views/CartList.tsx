@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
 import { Typography } from '@material-tailwind/react';
 import toast from 'react-hot-toast';
-import { useNavigate } from 'react-router';
 
 import CartDatasetRow from '@/components/ui/Views/CartDatasetRow';
 import CreateViewButton from '@/components/ui/Views/CreateViewButton';
@@ -61,7 +60,6 @@ type CartListProps = {
 
 export default function CartList({ action, viewSources }: CartListProps) {
   const { cart, clearCart } = useCartContext();
-  const navigate = useNavigate();
 
   const cartGroups = useMemo(() => groupCartByDataset(cart), [cart]);
   const { rowProps, toggle } = useExpandAll(
@@ -92,6 +90,12 @@ export default function CartList({ action, viewSources }: CartListProps) {
     );
   }
 
+  // Named for its datasets, like a View opened from the file browser.
+  const first = cartGroups[0];
+  const viewName =
+    (first.path.split('/').filter(Boolean).pop() || first.label) +
+    (cartGroups.length > 1 ? ` + ${cartGroups.length - 1} more` : '');
+
   return (
     <div className="flex flex-col gap-3">
       {toggle}
@@ -115,17 +119,16 @@ export default function CartList({ action, viewSources }: CartListProps) {
         ) : (
           <CreateViewButton
             datasets={cart}
-            defaultName="New View"
+            hasMismatch={hasMismatch}
             label="Create View"
-            onCreated={view => {
-              // Fire-and-forget: the View already exists, so a cart-clear
-              // failure (a separate network mutation) must not block
-              // navigation. Worst case is a stale cart item, which is
-              // low-stakes and independently retryable via "Clear cart".
+            name={viewName}
+            onCreated={() => {
+              // Fire-and-forget: the View already exists and is open. Worst
+              // case is a stale cart item, which is low-stakes and
+              // independently retryable via "Clear cart".
               clearCart().catch(() => {
                 toast.error('View created, but the cart could not be cleared');
               });
-              navigate(`/view/${view.read_key}`);
             }}
           />
         )}
