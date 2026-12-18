@@ -156,6 +156,14 @@ async function checkSessionValidity(): Promise<{
 // Define a more specific type for request body
 type RequestBody = Record<string, unknown>;
 
+// The user's create policy preference, or null. Kept at module level because
+// sendFetchRequest is called from outside React.
+let createPolicy: string | null = null;
+
+function setCreatePolicy(policy: string | null): void {
+  createPolicy = policy;
+}
+
 async function sendFetchRequest(
   apiPath: string,
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD',
@@ -173,6 +181,7 @@ async function sendFetchRequest(
       ...(method !== 'GET' &&
         method !== 'HEAD' &&
         method !== 'DELETE' && { 'Content-Type': 'application/json' }),
+      ...(createPolicy && { 'Fileglancer-Create-Policy': createPolicy }),
       ...options?.headers
     },
     ...(method !== 'GET' &&
@@ -401,7 +410,8 @@ export {
   makePathSegmentArray,
   parsePermissions,
   removeLastSegmentFromPath,
-  sendFetchRequest
+  sendFetchRequest,
+  setCreatePolicy
 };
 export type { RequestBody };
 

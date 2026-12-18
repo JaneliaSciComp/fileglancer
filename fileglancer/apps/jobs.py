@@ -726,7 +726,7 @@ async def submit_job(
     creatable_dirs = collect_creatable_dirs(entry_point, parameters, env_parameters)
     if creatable_dirs:
         paths_to_create = {str(i): value for i, (_, value) in enumerate(creatable_dirs)}
-        creation = await _dispatch(username, "create_dirs", paths=paths_to_create)
+        creation = await _dispatch(username, "create_app_param_dirs", paths=paths_to_create)
         errors = (creation or {}).get("errors") or {}
         if errors:
             idx = min(int(i) for i in errors)

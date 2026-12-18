@@ -28,6 +28,7 @@ _run_async() must handle being called from within an existing event loop.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import ctypes.util
 import functools
@@ -667,8 +668,8 @@ def _action_validate_paths(request: dict, ctx: WorkerContext) -> dict:
     return {"errors": errors}
 
 
-@action("create_dirs", needs_fsps=True)
-def _action_create_dirs(request: dict, ctx: WorkerContext) -> dict:
+@action("create_app_param_dirs", needs_fsps=True)
+def _action_create_app_param_dirs(request: dict, ctx: WorkerContext) -> dict:
     """Create directories for app params with exists=false.
 
     Runs as the target user in the setuid worker. Each path is expanded ('~'
@@ -1231,6 +1232,31 @@ class WorkerContext:
         self.username = username
 
 
+# Values a request may carry in "create_policy", each with the umask bits it
+# clears. Shared with server.py, which validates the Fileglancer-Create-Policy
+# header against the same keys.
+CREATE_POLICIES: dict[str, int] = {
+    # Clear the group bits; leave "other" alone.
+    "group-writable": 0o070,
+}
+
+# The only actions whose umask a create policy may change. Everything else
+# the worker writes (job dirs, repo clones, SSH keys) keeps its own modes.
+CREATE_POLICY_ACTIONS: frozenset[str] = frozenset(
+    {"create_dir", "create_file", "write_file"})
+
+
+@contextlib.contextmanager
+def _create_policy_umask(policy: str):
+    """Apply a create policy's umask for the duration of one handler call."""
+    old = os.umask(0)
+    os.umask(old & ~CREATE_POLICIES[policy])
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
 def serve_lease(sock: socket.socket, ctx: WorkerContext) -> None:
     """Run the request/response loop on one lease socket until the peer closes.
 
@@ -1257,8 +1283,20 @@ def serve_lease(sock: socket.socket, ctx: WorkerContext) -> None:
             send_msg(sock, {"error": f"Unknown action: {action}"})
             continue
 
+        policy = request.get("create_policy")
+        if policy is None or action not in CREATE_POLICY_ACTIONS:
+            policy = None
+        elif policy not in CREATE_POLICIES:
+            send_msg(sock, {"error": f"Unknown create policy: {policy}",
+                            "status_code": 400})
+            continue
+
         try:
-            result = handler(request, ctx)
+            if policy is None:
+                result = handler(request, ctx)
+            else:
+                with _create_policy_umask(policy):
+                    result = handler(request, ctx)
 
             # If the result contains a file descriptor, send it via SCM_RIGHTS
             fd = result.pop("_fd", None)
