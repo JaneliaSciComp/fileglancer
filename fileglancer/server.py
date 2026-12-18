@@ -24,7 +24,8 @@ import yaml
 from loguru import logger
 from pydantic import HttpUrl, ValidationError
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request, Query, Path, Body, Depends
+from contextvars import ContextVar
+from fastapi import FastAPI, HTTPException, Request, Query, Path, Body, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response, JSONResponse, PlainTextResponse, StreamingResponse, FileResponse, HTMLResponse
 from fastapi.exceptions import RequestValidationError, StarletteHTTPException
@@ -49,7 +50,7 @@ from fileglancer.logconf import configure_logging, disable_uvicorn_access_log
 from fileglancer.worker_pool import (
     LegacyWorkerPool, SupervisedWorkerPool, WorkerError, WorkerDead,
     prepare_worker_request)
-from fileglancer.user_worker import serialize_job_for_worker
+from fileglancer.user_worker import CREATE_POLICIES, serialize_job_for_worker
 from fileglancer import sshkeys
 from fileglancer import zarrproxy
 
@@ -171,6 +172,30 @@ def _read_version() -> str:
             return "unknown"
 
 APP_VERSION = _read_version()
+
+
+# The Fileglancer-Create-Policy value of the request being handled, if any.
+# _worker_exec forwards it to the worker as "create_policy".
+_create_policy: ContextVar[Optional[str]] = ContextVar("create_policy", default=None)
+
+
+# Must be async: FastAPI runs a sync dependency in a threadpool with a copied
+# context, so the value would not reach _worker_exec.
+async def read_create_policy(fileglancer_create_policy: Optional[str] = Header(None)) -> None:
+    """FastAPI dependency: validate the Fileglancer-Create-Policy header."""
+    value = fileglancer_create_policy or None
+    if value is not None and value not in CREATE_POLICIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid Fileglancer-Create-Policy {value!r}. "
+                   f"Valid values: {', '.join(sorted(CREATE_POLICIES))}")
+    _create_policy.set(value)
+
+
+@cache
+def _warn_create_policy_ignored() -> None:
+    logger.warning("Fileglancer-Create-Policy is ignored in inprocess supervisor "
+                   "mode: a umask is process-wide and would race with other requests")
 
 
 def get_current_user(request: Request):
@@ -495,6 +520,9 @@ def create_app(settings):
 
         Raises HTTPException on worker-level errors or dead workers.
         """
+        create_policy = _create_policy.get()
+        if create_policy is not None:
+            kwargs["create_policy"] = create_policy
         if worker_pool is not None:
             try:
                 return await worker_pool.execute(username, action, **kwargs)
@@ -507,6 +535,8 @@ def create_app(settings):
                 raise HTTPException(status_code=e.status_code, detail=str(e))
         else:
             # In-process mode: run action directly (single-user, no setuid)
+            if create_policy is not None:
+                _warn_create_policy_ignored()
             from fileglancer.user_worker import _ACTIONS, WorkerContext
             handler = _ACTIONS.get(action)
             if handler is None:
@@ -2399,7 +2429,7 @@ def create_app(settings):
         return StreamingResponse(body, status_code=status, headers=headers, media_type=content_type)
 
 
-    @app.put("/api/content/{path_name:path}")
+    @app.put("/api/content/{path_name:path}", dependencies=[Depends(read_create_policy)])
     async def put_file_content(request: Request, path_name: str,
                                subpath: Optional[str] = Query(''),
                                username: str = Depends(get_current_user)):
@@ -2507,7 +2537,7 @@ def create_app(settings):
         return result
 
 
-    @app.post("/api/files/{path_name}")
+    @app.post("/api/files/{path_name}", dependencies=[Depends(read_create_policy)])
     async def create_file_or_dir(path_name: str,
                                  subpath: Optional[str] = Query(''),
                                  body: Dict = Body(...),
