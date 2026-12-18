@@ -145,3 +145,11 @@ def test_rename_rejects_a_cross_share_move(fg, monkeypatch):
 
     with pytest.raises(FileglancerError, match="same file share"):
         fg.rename("/x/a.txt", "/y/b.txt")
+
+
+def test_create_policy_sets_a_default_header():
+    with Fileglancer(url="http://testserver", token="t",
+                     create_policy="group-writable") as client:
+        assert client._client.headers["Fileglancer-Create-Policy"] == "group-writable"
+    with Fileglancer(url="http://testserver", token="t") as client:
+        assert "Fileglancer-Create-Policy" not in client._client.headers

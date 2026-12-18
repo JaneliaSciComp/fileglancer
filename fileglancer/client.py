@@ -40,10 +40,14 @@ class Fileglancer:
         token: An API token created in the web UI. Defaults to the
             FILEGLANCER_TOKEN environment variable.
         timeout: Per-request timeout in seconds.
+        create_policy: Sent as the Fileglancer-Create-Policy header. Pass
+            "group-writable" to make the files and folders this client
+            creates group-writable. The server rejects an unknown value
+            with 400 on the first create call.
     """
 
     def __init__(self, url: Optional[str] = None, token: Optional[str] = None,
-                 timeout: float = 60.0):
+                 timeout: float = 60.0, create_policy: Optional[str] = None):
         url = (url or os.environ.get("FILEGLANCER_URL") or "").strip()
         token = (token or os.environ.get("FILEGLANCER_TOKEN") or "").strip()
         if not url:
@@ -58,9 +62,12 @@ class Fileglancer:
                 "No API token. Pass token= or set FILEGLANCER_TOKEN. Create a "
                 "token on the API Tokens page of the Fileglancer web UI.")
 
+        headers = {"Authorization": f"Bearer {token}"}
+        if create_policy:
+            headers["Fileglancer-Create-Policy"] = create_policy
         self._client = httpx.Client(
             base_url=url.rstrip("/"),
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
             timeout=timeout,
             follow_redirects=True,
         )
