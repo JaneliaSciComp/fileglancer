@@ -2620,3 +2620,100 @@ def test_cli_mode_actions_run_off_the_event_loop(test_client, monkeypatch):
 
     monkeypatch.setitem(user_worker._ACTIONS, "get_profile", handler)
     assert test_client.get("/api/profile").json() == {"on_event_loop": False}
+
+
+POLICY = {"Fileglancer-Create-Policy": "group-writable"}
+
+
+@pytest.fixture
+def worker_requests(monkeypatch):
+    """Record the request dict each in-process handler receives."""
+    from fileglancer import user_worker
+    seen = []
+    for name in ("create_dir", "create_file", "write_file", "get_profile"):
+        real = user_worker._ACTIONS[name]
+
+        def spy(request, ctx, _real=real):
+            seen.append(request)
+            return _real(request, ctx)
+
+        monkeypatch.setitem(user_worker._ACTIONS, name, spy)
+    return seen
+
+
+def _create_all(client, headers=None):
+    return [
+        client.post("/api/files/tempdir?subpath=cp_dir",
+                    json={"type": "directory"}, headers=headers),
+        client.post("/api/files/tempdir?subpath=cp_file.txt",
+                    json={"type": "file"}, headers=headers),
+        client.put("/api/content/tempdir?subpath=cp_put.txt",
+                   content=b"x", headers=headers),
+    ]
+
+
+def test_create_policy_reaches_worker(test_client, worker_requests):
+    assert [r.status_code for r in _create_all(test_client, POLICY)] == [201, 201, 200]
+    assert [r["action"] for r in worker_requests] == ["create_dir", "create_file", "write_file"]
+    assert all(r["create_policy"] == "group-writable" for r in worker_requests)
+
+
+def test_no_header_sends_no_create_policy(test_client, worker_requests):
+    _create_all(test_client)
+    assert len(worker_requests) == 3
+    assert all("create_policy" not in r for r in worker_requests)
+
+
+def test_empty_create_policy_header_is_absent(test_client, worker_requests):
+    responses = _create_all(test_client, {"Fileglancer-Create-Policy": ""})
+    assert [r.status_code for r in responses] == [201, 201, 200]
+    assert all("create_policy" not in r for r in worker_requests)
+
+
+def test_create_policy_does_not_leak_to_next_request(test_client, worker_requests):
+    test_client.post("/api/files/tempdir?subpath=first",
+                     json={"type": "directory"}, headers=POLICY)
+    test_client.post("/api/files/tempdir?subpath=second",
+                     json={"type": "directory"})
+    assert "create_policy" in worker_requests[0]
+    assert "create_policy" not in worker_requests[1]
+
+
+@pytest.mark.parametrize("value", ["group-writeable", "GROUP-WRITABLE", "002"])
+def test_unknown_create_policy_is_400(test_client, temp_dir, worker_requests, value):
+    responses = _create_all(test_client, {"Fileglancer-Create-Policy": value})
+    assert [r.status_code for r in responses] == [400, 400, 400]
+    assert all("group-writable" in r.text for r in responses)
+    assert worker_requests == []
+    assert not os.path.exists(os.path.join(temp_dir, "cp_dir"))
+
+
+def test_only_the_two_create_endpoints_read_the_header(test_app):
+    from fileglancer.server import read_create_policy
+    routes = {
+        (method, route.path)
+        for route in test_app.routes if hasattr(route, "dependant")
+        for method in route.methods
+        if any(d.call is read_create_policy for d in route.dependant.dependencies)
+    }
+    assert routes == {("POST", "/api/files/{path_name}"),
+                      ("PUT", "/api/content/{path_name:path}")}
+
+
+def test_other_endpoints_ignore_the_header(test_client, worker_requests):
+    assert test_client.get("/api/profile", headers=POLICY).status_code == 200
+    assert test_client.get(
+        "/api/profile", headers={"Fileglancer-Create-Policy": "nonsense"}
+    ).status_code == 200
+    assert all("create_policy" not in r for r in worker_requests)
+
+
+def test_inprocess_mode_ignores_create_policy(test_client, temp_dir):
+    old = os.umask(0o022)  # under a 002 umask an applied policy would change nothing
+    try:
+        response = test_client.post("/api/files/tempdir?subpath=shared",
+                                    json={"type": "directory"}, headers=POLICY)
+    finally:
+        os.umask(old)
+    assert response.status_code == 201
+    assert os.stat(os.path.join(temp_dir, "shared")).st_mode & 0o777 == 0o755
