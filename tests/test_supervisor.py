@@ -685,6 +685,24 @@ class TestSupervisedWorkerPool:
             await pool.stop()
 
     @pytest.mark.asyncio
+    async def test_create_policy_reaches_a_real_worker(self, embedded_settings, tmp_path):
+        import stat
+        from fileglancer.worker_pool import SupervisedWorkerPool
+        old = os.umask(0o022)  # the supervisor child and its workers inherit this
+        pool = SupervisedWorkerPool(embedded_settings)
+        try:
+            await pool.start()
+            user = getpass.getuser()
+            await pool.execute(user, "create_dir", fsp_name="poolfsp", subpath="plain")
+            await pool.execute(user, "create_dir", fsp_name="poolfsp", subpath="shared",
+                               create_policy="group-writable")
+            assert stat.S_IMODE(os.stat(tmp_path / "plain").st_mode) == 0o755
+            assert stat.S_IMODE(os.stat(tmp_path / "shared").st_mode) == 0o775
+        finally:
+            await pool.stop()
+            os.umask(old)
+
+    @pytest.mark.asyncio
     async def test_worker_error_translation(self, embedded_settings):
         from fileglancer.worker_pool import SupervisedWorkerPool, WorkerError
         pool = SupervisedWorkerPool(embedded_settings)

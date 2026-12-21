@@ -9,7 +9,9 @@ import asyncio
 import inspect
 import os
 import socket
+import stat
 import tempfile
+import threading
 import time
 
 import pytest
@@ -18,8 +20,9 @@ from conftest import requires_symlinks
 from fileglancer.user_worker import (
     _ACTIONS,
     ACTIONS_NEEDING_FSPS,
+    CREATE_POLICY_ACTIONS,
     _action_validate_proxied_path,
-    _action_create_dirs,
+    _action_create_app_param_dirs,
     _action_validate_paths,
     _action_cancel,
     serve_lease,
@@ -691,8 +694,8 @@ class TestValidateProxiedPathAction:
         assert result == {"ok": True}
 
 
-class TestCreateDirsAction:
-    """create_dirs makes directories within a share, refusing anything outside."""
+class TestCreateAppParamDirsAction:
+    """create_app_param_dirs makes directories within a share, refusing anything outside."""
 
     def _ctx(self, mount_path):
         fsp = FileSharePath(zone="test", name="cd", mount_path=str(mount_path))
@@ -701,7 +704,7 @@ class TestCreateDirsAction:
     def test_creates_missing_directory(self, tmp_path):
         ctx, fsp = self._ctx(tmp_path)
         target = tmp_path / "logs" / "run1"
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": str(target)}}, fsp), ctx)
         assert result == {"errors": {}}
         assert target.is_dir()
@@ -710,7 +713,7 @@ class TestCreateDirsAction:
         ctx, fsp = self._ctx(tmp_path)
         target = tmp_path / "logs"
         target.mkdir()
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": str(target)}}, fsp), ctx)
         assert result == {"errors": {}}
         assert target.is_dir()
@@ -720,7 +723,7 @@ class TestCreateDirsAction:
         share.mkdir()
         ctx, fsp = self._ctx(share)
         outside = tmp_path / "outside" / "dir"
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": str(outside)}}, fsp), ctx)
         assert "0" in result["errors"]
         assert not outside.exists()
@@ -729,7 +732,7 @@ class TestCreateDirsAction:
         # Point HOME at a share so '~' resolves inside it.
         monkeypatch.setenv("HOME", str(tmp_path))
         ctx, fsp = self._ctx(tmp_path)
-        result = _action_create_dirs(
+        result = _action_create_app_param_dirs(
             _with_fsps({"paths": {"0": "~/.fileglancer/logs"}}, fsp), ctx)
         assert result == {"errors": {}}
         assert (tmp_path / ".fileglancer" / "logs").is_dir()
@@ -854,3 +857,102 @@ class TestOpenFileAction:
             assert result["last_modified"] == pytest.approx(target.stat().st_mtime)
         finally:
             result["_file_handle"].close()
+
+
+def _mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+class TestCreatePolicy:
+    """create_policy sets the umask around allowlisted actions, via serve_lease."""
+
+    POLICY = {"create_policy": "group-writable"}
+
+    @pytest.fixture
+    def call(self, tmp_path):
+        """Send one request through serve_lease and return its response."""
+        old = os.umask(0o022)
+        fsp = FileSharePath(zone="test", name="cp", mount_path=str(tmp_path))
+        parent, child = socket.socketpair()
+        t = threading.Thread(target=serve_lease,
+                             args=(child, WorkerContext(username="test")),
+                             daemon=True)
+        t.start()
+
+        def _call(action, **kwargs):
+            _send(parent, _with_fsps(
+                {"action": action, "fsp_name": "cp", **kwargs}, fsp))
+            return _recv(parent)
+
+        yield _call
+        parent.close()
+        t.join(timeout=5)
+        child.close()
+        os.umask(old)
+
+    def test_allowlist_is_the_three_create_actions(self):
+        assert CREATE_POLICY_ACTIONS == {"create_dir", "create_file", "write_file"}
+
+    def test_policy_makes_new_entries_group_writable(self, call, tmp_path):
+        call("create_dir", subpath="d", **self.POLICY)
+        call("create_file", subpath="f.txt", **self.POLICY)
+        call("write_file", subpath="w.txt", **self.POLICY)
+        assert _mode(tmp_path / "d") == 0o775
+        assert _mode(tmp_path / "f.txt") == 0o664
+        assert _mode(tmp_path / "w.txt") == 0o664
+
+    def test_no_policy_keeps_default_modes(self, call, tmp_path):
+        call("create_dir", subpath="d")
+        call("create_file", subpath="f.txt")
+        call("write_file", subpath="w.txt")
+        assert _mode(tmp_path / "d") == 0o755
+        assert _mode(tmp_path / "f.txt") == 0o644
+        assert _mode(tmp_path / "w.txt") == 0o644
+
+    def test_umask_restored_after_policy_request(self, call, tmp_path):
+        call("create_file", subpath="a.txt", **self.POLICY)
+        call("create_file", subpath="b.txt")
+        assert _mode(tmp_path / "b.txt") == 0o644
+
+    def test_umask_restored_when_handler_raises(self, call, monkeypatch):
+        def boom(request, ctx):
+            raise RuntimeError("boom")
+        monkeypatch.setitem(_ACTIONS, "create_dir", boom)
+        assert "error" in call("create_dir", subpath="d", **self.POLICY)
+        current = os.umask(0o022)
+        assert current == 0o022
+
+    def test_action_outside_allowlist_ignores_policy(self, call, tmp_path):
+        target = tmp_path / "params" / "out"
+        result = call("create_app_param_dirs",
+                      paths={"0": str(target)}, **self.POLICY)
+        assert result == {"errors": {}}
+        assert _mode(target) == 0o755
+        assert _mode(tmp_path / "params") == 0o755
+
+    def test_unknown_policy_is_an_error(self, call, tmp_path):
+        result = call("create_dir", subpath="d", create_policy="group-writeable")
+        assert result["status_code"] == 400
+        assert "group-writeable" in result["error"]
+        assert not (tmp_path / "d").exists()
+
+    def test_overwrite_keeps_existing_mode(self, call, tmp_path):
+        existing = tmp_path / "old.txt"
+        existing.write_text("x")
+        os.chmod(existing, 0o644)
+        call("write_file", subpath="old.txt", **self.POLICY)
+        assert _mode(existing) == 0o644
+
+    def test_private_umask_gets_group_bits_only(self, call, tmp_path):
+        os.umask(0o077)
+        call("create_dir", subpath="d", **self.POLICY)
+        call("create_file", subpath="f.txt", **self.POLICY)
+        assert _mode(tmp_path / "d") == 0o770
+        assert _mode(tmp_path / "f.txt") == 0o660
+
+    def test_precondition_create_branch_honors_policy(self, call, tmp_path):
+        # if_unmodified_since on a missing file creates it from a separate
+        # branch of the handler.
+        call("write_file", subpath="new.txt",
+             if_unmodified_since=time.time(), **self.POLICY)
+        assert _mode(tmp_path / "new.txt") == 0o664

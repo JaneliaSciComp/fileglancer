@@ -10,7 +10,7 @@ import type { ReactNode } from 'react';
 import type { FileSharePath, Zone } from '@/shared.types';
 import { useZoneAndFspMapContext } from '@/contexts/ZonesAndFspMapContext';
 import { useFileBrowserContext } from '@/contexts/FileBrowserContext';
-import { makeMapKey } from '@/utils';
+import { makeMapKey, setCreatePolicy } from '@/utils';
 import { createSuccess, handleError } from '@/utils/errorHandling';
 import type { Result } from '@/shared.types';
 import {
@@ -73,6 +73,7 @@ type PreferencesContextType = {
   showTutorial: boolean;
   defaultExtraArgs: string;
   apptainerCacheDir: string;
+  createPolicy: 'group-writable' | null;
 
   // Favorites
   zoneFavorites: Zone[];
@@ -112,6 +113,9 @@ type PreferencesContextType = {
   toggleShowTutorial: () => Promise<Result<void>>;
   updateDefaultExtraArgs: (args: string) => Promise<Result<void>>;
   updateApptainerCacheDir: (dir: string) => Promise<Result<void>>;
+  updateCreatePolicy: (
+    policy: 'group-writable' | null
+  ) => Promise<Result<void>>;
   handleFavoriteChange: (
     item: Zone | FileSharePath | FolderFavorite,
     type: 'zone' | 'fileSharePath' | 'folder'
@@ -335,6 +339,26 @@ export const PreferencesProvider = ({
       return handleError(error);
     }
   };
+
+  const updateCreatePolicy = async (
+    policy: 'group-writable' | null
+  ): Promise<Result<void>> => {
+    try {
+      await updatePreferenceMutation.mutateAsync({
+        key: 'createPolicy',
+        value: policy
+      });
+      return createSuccess(undefined);
+    } catch (error) {
+      return handleError(error);
+    }
+  };
+
+  // sendFetchRequest reads the policy from module state, outside React.
+  const createPolicy = preferencesQuery.data?.createPolicy ?? null;
+  useEffect(() => {
+    setCreatePolicy(createPolicy);
+  }, [createPolicy]);
 
   const updateApptainerCacheDir = async (
     dir: string
@@ -648,6 +672,7 @@ export const PreferencesProvider = ({
     showTutorial: preferencesQuery.data?.showTutorial ?? true,
     defaultExtraArgs: preferencesQuery.data?.defaultExtraArgs || '',
     apptainerCacheDir: preferencesQuery.data?.apptainerCacheDir || '',
+    createPolicy,
 
     // Favorites
     zoneFavorites: preferencesQuery.data?.zoneFavorites || [],
@@ -679,6 +704,7 @@ export const PreferencesProvider = ({
     toggleShowTutorial,
     updateDefaultExtraArgs,
     updateApptainerCacheDir,
+    updateCreatePolicy,
     handleFavoriteChange,
     handleContextMenuFavorite,
     removeFavoritesForFsp

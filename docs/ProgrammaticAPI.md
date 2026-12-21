@@ -46,6 +46,20 @@ All endpoints require the session cookie. The path segment after `/api/files/` o
 
 `PUT /api/content` is the write path used by a "Save" action. It creates the file if absent or replaces its contents if present, streaming the body to disk so large uploads do not buffer in memory. The parent directory must already exist — create it first with `POST /api/files` (`{"type": "directory"}`). The file is created with the user's ownership and permissions.
 
+### Create policy
+
+A client can ask for the files and folders it creates to be group-writable by sending one request header:
+
+```
+Fileglancer-Create-Policy: group-writable
+```
+
+- The header is read by `POST /api/files` and `PUT /api/content` only. Other endpoints ignore it.
+- New files and folders are created with the group bits of the server's umask cleared: `775` folders and `664` files at the usual umask of `022`. The entry's group follows normal POSIX rules: the parent's group if the parent is setgid, otherwise the user's primary group.
+- Overwriting an existing file does not change its mode.
+- Without the header, entries get the default modes. An unknown value returns `400 Bad Request`.
+- A server running in `inprocess` supervisor mode ignores the header.
+
 ### Optimistic concurrency
 
 To avoid clobbering a concurrent edit, `GET`/`HEAD /api/content` return an `ETag` (a strong validator derived from the file's modification time and size) and a `Last-Modified` header. A `PUT` may then carry a precondition:
@@ -87,6 +101,8 @@ async function onSaveClick() {
   await fg.writeFile('groups_scicompsoft', 'results/out.csv', csvBlob);
 }
 ```
+
+To make everything the client creates group-writable, pass `createPolicy: 'group-writable'` to the constructor; see [Create policy](#create-policy).
 
 See `clients/js/README.md` for the full method list and error handling.
 
