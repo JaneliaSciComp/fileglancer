@@ -17,13 +17,13 @@ const createdView: View = vi.hoisted(() => ({
   owner: 'me',
   created_at: '2026-08-01T00:00:00Z',
   updated_at: '2026-08-01T00:00:00Z',
+  snapshots: [],
+  state_version: 0,
   layers: []
 }));
 
 let cart: CartItem[] = [];
-const navigate = vi.hoisted(() => vi.fn());
 const clearCart = vi.hoisted(() => vi.fn());
-vi.mock('react-router', () => ({ useNavigate: () => navigate }));
 vi.mock('@/contexts/CartContext', () => ({
   useCartContext: () => ({
     cart,
@@ -54,12 +54,21 @@ vi.mock('@/components/ui/Views/CartDatasetRow', () => ({
 vi.mock('@/components/ui/Views/CreateViewButton', () => ({
   default: ({
     label,
+    name,
+    hasMismatch,
     onCreated
   }: {
     label?: string;
+    name: string;
+    hasMismatch?: boolean;
     onCreated?: (view: View) => void;
   }) => (
-    <button onClick={() => onCreated?.(createdView)} type="button">
+    <button
+      data-mismatch={String(!!hasMismatch)}
+      data-name={name}
+      onClick={() => onCreated?.(createdView)}
+      type="button"
+    >
       {label ?? 'Create View'}
     </button>
   )
@@ -85,7 +94,6 @@ function renderCart(items: CartItem[]) {
 }
 
 beforeEach(() => {
-  navigate.mockClear();
   clearCart.mockReset().mockResolvedValue(undefined);
   mockDimensionCheck({
     mismatchedKeys: new Set(),
@@ -127,14 +135,16 @@ describe('CartList', () => {
     expect(openStates()).toEqual(['false', 'false']);
   });
 
-  it('navigates to the embedded viewer and clears the cart when a View is created', async () => {
+  it('names the View for its datasets and clears the cart when it is created', async () => {
     cart = [cartA, cartB];
     const user = userEvent.setup();
     render(<CartList />);
 
-    await user.click(screen.getByRole('button', { name: /create view/i }));
+    const button = screen.getByRole('button', { name: /create view/i });
+    expect(button).toHaveAttribute('data-name', 'a + 1 more');
+    expect(button).toHaveAttribute('data-mismatch', 'false');
+    await user.click(button);
 
-    expect(navigate).toHaveBeenCalledWith('/view/rk1');
     // CartList's datasets come from the persisted cart, so it - unlike
     // SelectionBar/FileBrowser - is the one caller that should clear it
     // after a successful checkout.

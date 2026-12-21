@@ -5,13 +5,9 @@ import toast from 'react-hot-toast';
 
 const checkout = vi.fn();
 const resolveCartDatasets = vi.fn();
-const buildViewState = vi.fn();
 const navigate = vi.fn();
 let automatic = true;
 let subpathMode = 'full_path';
-vi.mock('@/utils/viewCheckout', () => ({
-  buildViewState: (...args: unknown[]) => buildViewState(...args)
-}));
 vi.mock('@/hooks/useCartCheckout', () => ({
   useCartCheckout: () => ({
     checkout,
@@ -31,13 +27,6 @@ vi.mock('@/queries/proxiedPathQueries', () => ({
   useAllProxiedPathsQuery: () => ({ data: [] })
 }));
 vi.mock('react-router', () => ({ useNavigate: () => navigate }));
-vi.mock('@/hooks/useCartDimensionCheck', () => ({
-  useCartDimensionCheck: () => ({
-    mismatchedKeys: new Set(),
-    hasMismatch: false,
-    kindByKey: new Map()
-  })
-}));
 
 import { useCreateViewFlow } from '@/hooks/useCreateViewFlow';
 
@@ -54,7 +43,7 @@ function Harness({ apiRef }: { apiRef: { current: FlowApi | null } }) {
   return <>{api.dialog}</>;
 }
 
-// The pre-opened tab the draft is handed to.
+// The pre-opened tab the scratch View is handed to.
 let tab: {
   location: { href: string };
   close: ReturnType<typeof vi.fn>;
@@ -75,60 +64,27 @@ beforeEach(() => {
   subpathMode = 'full_path';
   navigate.mockReset();
   resolveCartDatasets.mockReset().mockResolvedValue([{ url: 'u' }]);
-  buildViewState
-    .mockReset()
-    .mockResolvedValue({ ng_state: { layers: [] }, layers: [] });
 });
 
-describe('useCreateViewFlow draft', () => {
-  const DRAFT = {
-    name: 'A',
-    ng_state: { layers: [] },
-    layers: [],
-    datasets: [{ url: 'u' }]
-  };
-
-  it('opens the unsaved draft in a new tab, without a dialog, when links are automatic', async () => {
+describe('useCreateViewFlow scratch', () => {
+  it('creates a scratch View and opens its real URL in a new tab, without a dialog, when links are automatic', async () => {
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     await waitFor(() => expect(window.open).toHaveBeenCalledWith('', '_blank'));
     await waitFor(() => expect(tab.location.href).not.toBe(''));
-    const url = tab.location.href;
-    const id = new URL(url, 'http://x').searchParams.get('draft')!;
-    expect(url).toBe(`/view/new?draft=${id}`);
-    expect(
-      JSON.parse(localStorage.getItem(`fg-view-draft:${id}`)!).draft
-    ).toEqual(DRAFT);
-    expect(navigate).not.toHaveBeenCalled();
-    expect(checkout).not.toHaveBeenCalled();
-  });
-
-  it('keeps other recent drafts and drops ones older than a day', async () => {
-    const day = 24 * 60 * 60 * 1000;
-    localStorage.setItem(
-      'fg-view-draft:recent',
-      JSON.stringify({ draft: DRAFT, storedAt: Date.now() - day / 2 })
-    );
-    localStorage.setItem(
-      'fg-view-draft:old',
-      JSON.stringify({ draft: DRAFT, storedAt: Date.now() - 2 * day })
-    );
-    const apiRef: { current: FlowApi | null } = { current: null };
-    render(<Harness apiRef={apiRef} />);
-
-    act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+    expect(tab.location.href).toContain('/view/rk1');
+    expect(checkout).toHaveBeenCalledWith(datasets, 'A', undefined, {
+      snapshot: false
     });
-
-    await waitFor(() => expect(tab.location.href).not.toBe(''));
-    expect(localStorage.getItem('fg-view-draft:recent')).not.toBeNull();
-    expect(localStorage.getItem('fg-view-draft:old')).toBeNull();
+    // Nothing is stashed in the browser any more.
+    expect(localStorage.length).toBe(0);
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('falls back to this tab when the popup is blocked', async () => {
@@ -137,14 +93,10 @@ describe('useCreateViewFlow draft', () => {
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
-    await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith('/view/new', {
-        state: { draft: DRAFT }
-      })
-    );
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/view/rk1'));
   });
 
   it('asks only for data-link consent (no name) when links are not automatic', async () => {
@@ -153,13 +105,12 @@ describe('useCreateViewFlow draft', () => {
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     expect(
       await screen.findByText(/are you sure you want to create a data link/i)
     ).toBeInTheDocument();
-    expect(screen.queryByLabelText('View name')).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
 
     await userEvent
@@ -174,7 +125,7 @@ describe('useCreateViewFlow draft', () => {
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     // Synchronously, inside the click's user activation.
@@ -184,13 +135,13 @@ describe('useCreateViewFlow draft', () => {
     expect(tab.location.href).toBe('');
   });
 
-  it('toasts and stays put when the draft cannot be built', async () => {
-    buildViewState.mockRejectedValue(new Error('No layers'));
+  it('toasts and stays put when the scratch View cannot be built', async () => {
+    checkout.mockRejectedValue(new Error('No layers'));
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startDraftView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A');
     });
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('No layers'));
@@ -203,81 +154,13 @@ describe('useCreateViewFlow draft', () => {
 });
 
 describe('useCreateViewFlow', () => {
-  it('never checks out immediately when links are automatic; opens a dialog with the prefilled name instead', async () => {
-    const onCreated = vi.fn();
-    const apiRef: { current: FlowApi | null } = { current: null };
-    render(<Harness apiRef={apiRef} />);
-
-    act(() => {
-      apiRef.current!.startCreateView(datasets, 'A', onCreated);
-    });
-
-    expect(checkout).not.toHaveBeenCalled();
-
-    const input = await screen.findByRole('textbox', { name: /view name/i });
-    expect(input).toHaveValue('A');
-    expect(
-      screen.queryByText(/are you sure you want to create a data link/i)
-    ).not.toBeInTheDocument();
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: /^create$/i }));
-
-    expect(checkout).toHaveBeenCalledWith(datasets, 'A', undefined);
-    expect(onCreated).toHaveBeenCalledWith(
-      expect.objectContaining({ read_key: 'rk1' })
-    );
-    // Dialog closes on success; the hook does not own cart state, so it has
-    // nothing further to do here (see CartList/SelectionBar for cart
-    // clearing, which only happens where the cart was actually populated).
-    await waitFor(() =>
-      expect(
-        screen.queryByRole('textbox', { name: /view name/i })
-      ).not.toBeInTheDocument()
-    );
-  });
-
-  it('focuses and selects the default name so typing replaces it', async () => {
-    const apiRef: { current: FlowApi | null } = { current: null };
-    render(<Harness apiRef={apiRef} />);
-
-    act(() => {
-      apiRef.current!.startCreateView(datasets, 'New View');
-    });
-
-    const input = await screen.findByLabelText('View name');
-    // The dialog applies initial focus in a later animation frame.
-    await waitFor(() => expect(input).toHaveFocus());
-    expect((input as HTMLInputElement).selectionStart).toBe(0);
-    expect((input as HTMLInputElement).selectionEnd).toBe('New View'.length);
-  });
-
-  it('opens the dialog with data-link consent copy when links are not automatic, and waits for Continue', async () => {
-    automatic = false;
-    const apiRef: { current: FlowApi | null } = { current: null };
-    render(<Harness apiRef={apiRef} />);
-
-    act(() => {
-      apiRef.current!.startCreateView(datasets, 'A');
-    });
-
-    expect(checkout).not.toHaveBeenCalled();
-    expect(
-      await screen.findByText(/are you sure you want to create a data link/i)
-    ).toBeInTheDocument();
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: /continue/i }));
-    expect(checkout).toHaveBeenCalledWith(datasets, 'A', undefined);
-  });
-
   it('asks for a name per new data link in custom naming mode and checks out with them', async () => {
     subpathMode = 'custom';
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startCreateView(
+      apiRef.current!.startScratchView(
         [{ fsp_name: 'f', path: 'x/a.zarr', label: 'a.zarr' }],
         'A'
       );
@@ -293,7 +176,8 @@ describe('useCreateViewFlow', () => {
     expect(checkout).toHaveBeenCalledWith(
       [{ fsp_name: 'f', path: 'x/a.zarr', label: 'a.zarr' }],
       'A',
-      { 'f::x/a.zarr': 'my-link' }
+      { 'f::x/a.zarr': 'my-link' },
+      { snapshot: false }
     );
   });
 
@@ -303,7 +187,7 @@ describe('useCreateViewFlow', () => {
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startCreateView(
+      apiRef.current!.startScratchView(
         [{ fsp_name: 'f', path: '.', label: 'root' }],
         'A'
       );
@@ -323,41 +207,57 @@ describe('useCreateViewFlow', () => {
 
   it('asks no data-link consent for a bucket dataset, which needs no link', async () => {
     automatic = false;
+    const onCreated = vi.fn();
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startCreateView(
+      apiRef.current!.startScratchView(
         [{ fsp_name: 'bucket', path: 'sample.zarr', label: 'S' }],
-        'A'
+        'A',
+        { onCreated }
       );
     });
 
-    expect(
-      await screen.findByRole('button', { name: /^create$/i })
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        expect.objectContaining({ read_key: 'rk1' })
+      )
+    );
     expect(
       screen.queryByText(/are you sure you want to create a data link/i)
     ).toBeNull();
   });
 
-  it('keeps the dialog open and shows an error toast when checkout fails', async () => {
+  it('warns of a dimension mismatch before creating, and keeps the dialog open when checkout fails', async () => {
     checkout.mockReset().mockRejectedValue(new Error('checkout failed'));
+    const onCreated = vi.fn();
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);
 
     act(() => {
-      apiRef.current!.startCreateView(datasets, 'A');
+      apiRef.current!.startScratchView(datasets, 'A', {
+        hasMismatch: true,
+        onCreated
+      });
     });
 
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: /^create$/i }));
-
-    expect(checkout).toHaveBeenCalledWith(datasets, 'A', undefined);
-    expect(toast.error).toHaveBeenCalledWith('checkout failed');
     expect(
-      screen.getByRole('textbox', { name: /view name/i })
+      await screen.findByText(/differ from the first layer/i)
     ).toBeInTheDocument();
+    expect(checkout).not.toHaveBeenCalled();
+    // The tab opened on the first click is not left behind the dialog.
+    expect(tab.close).toHaveBeenCalled();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: /^create$/i }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('checkout failed')
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(screen.getByText('Create View')).toBeInTheDocument();
   });
 
   it('adds to the View without a dialog when there is nothing to ask', async () => {
@@ -380,7 +280,6 @@ describe('useCreateViewFlow', () => {
       apiRef.current!.startAddToView(datasets, false, add);
     });
     expect(await screen.findByText('Add to this View')).toBeInTheDocument();
-    expect(screen.queryByLabelText('View name')).toBeNull();
     expect(
       screen.getByText(/this will create 1 data link\./i)
     ).toBeInTheDocument();
@@ -393,7 +292,6 @@ describe('useCreateViewFlow', () => {
   });
 
   it("warns about a mismatch against the View's dimensions without blocking the add", async () => {
-    // The cart-only check (mocked) finds no mismatch; the caller's View check does.
     const add = vi.fn().mockResolvedValue(undefined);
     const apiRef: { current: FlowApi | null } = { current: null };
     render(<Harness apiRef={apiRef} />);

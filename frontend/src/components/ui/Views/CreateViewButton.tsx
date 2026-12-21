@@ -5,26 +5,31 @@ import type { View } from '@/queries/viewQueries';
 
 interface CreateViewButtonProps {
   readonly datasets: CartItem[];
-  readonly defaultName: string;
+  readonly name: string;
   readonly label?: string;
   readonly disabled?: boolean;
+  readonly hasMismatch?: boolean;
   readonly onCreated?: (view: View) => void;
 }
 
+/** Creates a scratch View of `datasets` and opens it, without asking a name. */
 export default function CreateViewButton({
   datasets,
-  defaultName,
+  name,
   label = 'Create View',
   disabled = false,
+  hasMismatch = false,
   onCreated
 }: CreateViewButtonProps) {
-  const { startCreateView, dialog } = useCreateViewFlow();
+  const { startScratchView, dialog, pending } = useCreateViewFlow();
 
   return (
     <>
       <FgButton
-        disabled={disabled}
-        onClick={() => startCreateView(datasets, defaultName, onCreated)}
+        disabled={disabled || pending}
+        onClick={() =>
+          startScratchView(datasets, name, { hasMismatch, onCreated })
+        }
       >
         {label}
       </FgButton>

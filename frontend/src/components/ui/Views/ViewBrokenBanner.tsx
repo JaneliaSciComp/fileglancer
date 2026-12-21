@@ -70,7 +70,7 @@ export default function ViewBrokenBanner({
           <FgTooltip
             label={
               disabled
-                ? 'Save or discard changes first'
+                ? 'Reload to see the latest version first'
                 : 'Data link deleted — click to relink'
             }
           >

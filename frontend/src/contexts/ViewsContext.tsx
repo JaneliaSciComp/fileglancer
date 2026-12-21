@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect } from 'react';
 import type { ReactNode } from 'react';
 
 import {
@@ -6,7 +6,11 @@ import {
   useCreateViewMutation,
   useUpdateViewMutation,
   useDeleteViewMutation,
-  useRemoveViewSourcesMutation
+  useRemoveViewSourcesMutation,
+  useCreateViewSnapshotMutation,
+  useRenameViewSnapshotMutation,
+  useDeleteViewSnapshotMutation,
+  useRestoreViewSnapshotMutation
 } from '@/queries/viewQueries';
 
 type ViewsContextType = {
@@ -15,6 +19,12 @@ type ViewsContextType = {
   updateViewMutation: ReturnType<typeof useUpdateViewMutation>;
   deleteViewMutation: ReturnType<typeof useDeleteViewMutation>;
   removeViewSourcesMutation: ReturnType<typeof useRemoveViewSourcesMutation>;
+  createViewSnapshotMutation: ReturnType<typeof useCreateViewSnapshotMutation>;
+  renameViewSnapshotMutation: ReturnType<typeof useRenameViewSnapshotMutation>;
+  deleteViewSnapshotMutation: ReturnType<typeof useDeleteViewSnapshotMutation>;
+  restoreViewSnapshotMutation: ReturnType<
+    typeof useRestoreViewSnapshotMutation
+  >;
 };
 
 const ViewsContext = createContext<ViewsContextType | null>(null);
@@ -32,18 +42,32 @@ export const ViewsProvider = ({
 }: {
   readonly children: ReactNode;
 }) => {
+  // Drafts left in the browser by 4.3 and earlier; nothing reads them now.
+  useEffect(() => {
+    Object.keys(localStorage)
+      .filter(key => key.startsWith('fg-view-draft:'))
+      .forEach(key => localStorage.removeItem(key));
+  }, []);
   const allViewsQuery = useViewsQuery();
   const createViewMutation = useCreateViewMutation();
   const updateViewMutation = useUpdateViewMutation();
   const deleteViewMutation = useDeleteViewMutation();
   const removeViewSourcesMutation = useRemoveViewSourcesMutation();
+  const createViewSnapshotMutation = useCreateViewSnapshotMutation();
+  const renameViewSnapshotMutation = useRenameViewSnapshotMutation();
+  const deleteViewSnapshotMutation = useDeleteViewSnapshotMutation();
+  const restoreViewSnapshotMutation = useRestoreViewSnapshotMutation();
 
   const value: ViewsContextType = {
     allViewsQuery,
     createViewMutation,
     updateViewMutation,
     deleteViewMutation,
-    removeViewSourcesMutation
+    removeViewSourcesMutation,
+    createViewSnapshotMutation,
+    renameViewSnapshotMutation,
+    deleteViewSnapshotMutation,
+    restoreViewSnapshotMutation
   };
 
   return (

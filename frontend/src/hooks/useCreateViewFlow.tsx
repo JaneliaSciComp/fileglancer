@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Typography } from '@material-tailwind/react';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router';
@@ -7,107 +7,47 @@ import type { ReactNode } from 'react';
 import { useCartCheckout } from '@/hooks/useCartCheckout';
 import type { UrlPrefixes } from '@/hooks/useCartCheckout';
 import { defaultUrlPrefix, validateUrlPrefix } from '@/hooks/useDataToolLinks';
-import { useCartDimensionCheck } from '@/hooks/useCartDimensionCheck';
 import { usePreferencesContext } from '@/contexts/PreferencesContext';
 import { useAllProxiedPathsQuery } from '@/queries/proxiedPathQueries';
 import { datasetKey, normalizeFspRootPath } from '@/utils/pathHandling';
-import { buildUrl } from '@/utils';
 import { failPendingTab, openPendingTab } from '@/utils/pendingTab';
-import { buildViewState } from '@/utils/viewCheckout';
-import type { ResolvedCheckoutDataset } from '@/utils/viewCheckout';
 import FgButton from '@/components/designSystem/atoms/FgButton';
-import FgInput from '@/components/designSystem/atoms/formElements/FgInput';
 import FgSwitch from '@/components/designSystem/atoms/formElements/FgSwitch';
 import FgDialog from '@/components/ui/Dialogs/FgDialog';
 import { CustomSubpathInput } from '@/components/ui/Dialogs/DataLink';
 import type { CartItem } from '@/queries/preferencesQueries';
-import type { View, ViewCreateRequest } from '@/queries/viewQueries';
-
-/** Handed to /view/new (new tab: localStorage; same tab: router state); saved only on Save. */
-export type ViewDraft = Pick<
-  ViewCreateRequest,
-  'name' | 'ng_state' | 'layers'
-> & {
-  /** What `layers` were built from, so the Sources tab can name them. */
-  datasets: ResolvedCheckoutDataset[];
-};
-export const DRAFT_VIEW_PATH = '/view/new';
-const DRAFT_STORAGE_PREFIX = 'fg-view-draft:';
-// Drafts from tabs closed unsaved are never cleaned up by the tab itself;
-// they age out the next time a draft is stored.
-const DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-type StoredDraft = { draft: ViewDraft; storedAt: number };
-
-/** Stores the draft for a new tab; returns the URL that tab should open. */
-export function storeDraft(draft: ViewDraft): string {
-  const now = Date.now();
-  Object.keys(localStorage)
-    .filter(k => k.startsWith(DRAFT_STORAGE_PREFIX))
-    .forEach(k => {
-      const storedAt = (JSON.parse(localStorage.getItem(k)!) as StoredDraft)
-        .storedAt;
-      if (now - storedAt > DRAFT_MAX_AGE_MS) {
-        localStorage.removeItem(k);
-      }
-    });
-  const id = crypto.randomUUID();
-  const stored: StoredDraft = { draft, storedAt: now };
-  localStorage.setItem(DRAFT_STORAGE_PREFIX + id, JSON.stringify(stored));
-  return buildUrl(DRAFT_VIEW_PATH, null, { draft: id });
-}
-
-export function loadDraft(id: string | null): ViewDraft | undefined {
-  const raw = id && localStorage.getItem(DRAFT_STORAGE_PREFIX + id);
-  return raw ? (JSON.parse(raw) as StoredDraft).draft : undefined;
-}
-
-export function clearDraft(id: string | null) {
-  if (id) {
-    localStorage.removeItem(DRAFT_STORAGE_PREFIX + id);
-  }
-}
+import type { View } from '@/queries/viewQueries';
 
 type PendingRequest = {
   datasets: CartItem[];
   /** One dataset per Data Link checkout will create. */
   newLinks: CartItem[];
   needsLinkConsent: boolean;
-} & (
-  | { mode: 'create'; onCreated?: (view: View) => void }
-  // Opens the viewer on an unsaved View named `name`; nothing is saved yet.
-  | { mode: 'draft'; name: string }
-  | {
-      mode: 'add';
-      add: (datasets: CartItem[], urlPrefixes?: UrlPrefixes) => Promise<void>;
-      // Checked against the View's own datasets by the caller.
-      hasMismatch: boolean;
-    }
-);
+  // Checked by the caller: against the cart, or the View being added to.
+  hasMismatch: boolean;
+} &
+  // Creates a scratch View named `name` and opens it in the viewer.
+  (| { mode: 'scratch'; name: string; onCreated?: (view: View) => void }
+    | {
+        mode: 'add';
+        add: (datasets: CartItem[], urlPrefixes?: UrlPrefixes) => Promise<void>;
+      }
+  );
 
 export function useCreateViewFlow() {
-  const { checkout, resolveCartDatasets, isServedWithoutLink } =
-    useCartCheckout();
+  const { checkout, isServedWithoutLink } = useCartCheckout();
   const {
     areDataLinksAutomatic,
     dataLinkSubpathMode,
-    toggleAutomaticDataLinks,
-    disableHeuristicalLayerTypeDetection,
-    useLegacyMultichannelApproach,
-    disableNeuroglancerStateGeneration
+    toggleAutomaticDataLinks
   } = usePreferencesContext();
   const allProxiedPathsQuery = useAllProxiedPathsQuery();
   const navigate = useNavigate();
 
   const [pending, setPending] = useState(false);
-  const [name, setName] = useState('');
   const [request, setRequestState] = useState<PendingRequest | null>(null);
   // Data link names typed in the dialog, used when naming mode is 'custom'.
   const [urlPrefixes, setUrlPrefixes] = useState<UrlPrefixes>({});
-  const nameInputRef = useRef<HTMLInputElement>(null);
-
-  const cartCheck = useCartDimensionCheck(request?.datasets ?? []);
-  const hasMismatch =
-    request?.mode === 'add' ? request.hasMismatch : cartCheck.hasMismatch;
 
   const askNames = dataLinkSubpathMode === 'custom';
   const setRequest = (next: PendingRequest | null) => {
@@ -131,25 +71,23 @@ export function useCreateViewFlow() {
     : [];
   const chosenPrefixes = askNames ? urlPrefixes : undefined;
 
-  const openDraft = async (
+  const openScratch = async (
     datasets: CartItem[],
     name: string,
     prefixes?: UrlPrefixes,
     tab: Window | null = openPendingTab()
   ) => {
     try {
-      const resolved = await resolveCartDatasets(datasets, prefixes);
-      const { ng_state, layers } = await buildViewState(resolved, {
-        disableHeuristicalLayerTypeDetection,
-        useLegacyMultichannelApproach,
-        disableNeuroglancerStateGeneration
+      const view = await checkout(datasets, name, prefixes, {
+        snapshot: false
       });
-      const draft: ViewDraft = { name, ng_state, layers, datasets: resolved };
+      const path = `/view/${view.read_key}`;
       if (tab) {
-        tab.location.href = storeDraft(draft);
+        tab.location.href = path;
       } else {
-        navigate(DRAFT_VIEW_PATH, { state: { draft } });
+        navigate(path);
       }
+      return view;
     } catch (error) {
       failPendingTab(
         tab,
@@ -167,16 +105,13 @@ export function useCreateViewFlow() {
     try {
       if (request.mode === 'add') {
         await request.add(request.datasets, chosenPrefixes);
-      } else if (request.mode === 'draft') {
-        await openDraft(request.datasets, request.name, chosenPrefixes);
       } else {
-        const view = await checkout(request.datasets, name, chosenPrefixes);
-        toast.success(`Created View "${name}"`);
-        if (request.onCreated) {
-          request.onCreated(view);
-        } else {
-          navigate('/ngviews');
-        }
+        const view = await openScratch(
+          request.datasets,
+          request.name,
+          chosenPrefixes
+        );
+        request.onCreated?.(view);
       }
       setRequest(null);
     } catch (error) {
@@ -236,22 +171,18 @@ export function useCreateViewFlow() {
       .finally(() => setPending(false));
   };
 
-  const startCreateView = (
+  /**
+   * Creates a scratch View and opens it in the viewer. The dialog shows only
+   * to ask Data Link consent or warn of a dimension mismatch.
+   */
+  const startScratchView = (
     datasets: CartItem[],
-    defaultName: string,
-    onCreated?: (view: View) => void
-  ) =>
-    withConsent(
-      datasets,
-      consent => {
-        setName(defaultName);
-        setRequest({ datasets, ...consent, mode: 'create', onCreated });
-      },
-      'Checkout failed'
-    );
-
-  /** Opens a View in the viewer without saving it; consent dialog only if needed. */
-  const startDraftView = (datasets: CartItem[], name: string) => {
+    name: string,
+    {
+      hasMismatch = false,
+      onCreated
+    }: { hasMismatch?: boolean; onCreated?: (view: View) => void } = {}
+  ) => {
     if (datasets.length === 0) {
       toast.error('Nothing to open');
       return;
@@ -264,12 +195,21 @@ export function useCreateViewFlow() {
     withConsent(
       datasets,
       consent => {
-        if (!consent.needsLinkConsent) {
-          return openDraft(datasets, name, undefined, tab);
+        if (!consent.needsLinkConsent && !hasMismatch) {
+          return openScratch(datasets, name, undefined, tab).then(view =>
+            onCreated?.(view)
+          );
         }
-        // The dialog's Continue click opens a fresh tab.
+        // The dialog's confirming click opens a fresh tab.
         tab?.close();
-        setRequest({ datasets, ...consent, mode: 'draft', name });
+        setRequest({
+          datasets,
+          ...consent,
+          mode: 'scratch',
+          name,
+          hasMismatch,
+          onCreated
+        });
       },
       'Open failed',
       message => failPendingTab(tab, message)
@@ -285,7 +225,7 @@ export function useCreateViewFlow() {
       datasets,
       consent => {
         if (!consent.needsLinkConsent && !hasMismatch) {
-          // Nothing to ask, and unlike Create View there's no name to pick.
+          // Nothing to ask.
           return add(datasets);
         }
         setRequest({ datasets, ...consent, mode: 'add', add, hasMismatch });
@@ -297,27 +237,13 @@ export function useCreateViewFlow() {
   // the names are missing (mirrors DataLinkDialog's isAutoCustom branch).
   const autoCustom = areDataLinksAutomatic && askNames;
   const open = request !== null;
-  const creating = request?.mode === 'create';
-  const drafting = request?.mode === 'draft';
+  const scratching = request?.mode === 'scratch';
   const dialog: ReactNode = request ? (
-    <FgDialog
-      initialFocus={creating ? nameInputRef : undefined}
-      onClose={() => setRequest(null)}
-      open={open}
-    >
+    <FgDialog onClose={() => setRequest(null)} open={open}>
       <div className="flex flex-col gap-2 my-4">
         <Typography className="text-foreground font-semibold">
-          {creating || drafting ? 'Create View' : 'Add to this View'}
+          {scratching ? 'Create View' : 'Add to this View'}
         </Typography>
-        {creating ? (
-          <FgInput
-            aria-label="View name"
-            onChange={e => setName(e.target.value)}
-            onFocus={e => e.target.select()}
-            ref={nameInputRef}
-            value={name}
-          />
-        ) : null}
 
         {request.needsLinkConsent ? (
           <>
@@ -329,9 +255,8 @@ export function useCreateViewFlow() {
             <Typography className="text-foreground">
               This will create {request.newLinks.length} data link
               {request.newLinks.length === 1 ? '' : 's'}
-              {creating || drafting ? ' and 1 View' : ''}. If you share the data
-              link(s) with internal collaborators, they will be able to view
-              these data.
+              {scratching ? ' and 1 View' : ''}. If you share the data link(s)
+              with internal collaborators, they will be able to view these data.
             </Typography>
             {autoCustom ? null : (
               <div className="flex flex-col gap-2">
@@ -366,13 +291,13 @@ export function useCreateViewFlow() {
           </>
         ) : null}
 
-        {hasMismatch ? (
+        {request.hasMismatch ? (
           <div className="flex flex-col gap-1">
             <Typography className="text-warning-dark dark:text-warning-light font-semibold">
               Some layers have dimensions that differ from the first layer.
             </Typography>
             <Typography className="text-foreground">
-              {creating
+              {scratching
                 ? 'Expand each dataset in the Layer Cart to see its full dimensions.'
                 : "After adding, see each dataset's full dimensions in the Sources tab."}
             </Typography>
@@ -381,18 +306,14 @@ export function useCreateViewFlow() {
 
         <div className="flex gap-4">
           <FgButton
-            disabled={
-              pending ||
-              (creating && name.trim() === '') ||
-              prefixErrors.length > 0
-            }
+            disabled={pending || prefixErrors.length > 0}
             loading={pending}
-            loadingText={creating ? 'Creating...' : 'Adding...'}
+            loadingText={scratching ? 'Creating...' : 'Adding...'}
             onClick={() => void runRequest()}
           >
             {request.needsLinkConsent
               ? 'Continue'
-              : creating
+              : scratching
                 ? 'Create'
                 : 'Add'}
           </FgButton>
@@ -408,5 +329,5 @@ export function useCreateViewFlow() {
     </FgDialog>
   ) : null;
 
-  return { startCreateView, startDraftView, startAddToView, dialog, pending };
+  return { startScratchView, startAddToView, dialog, pending };
 }

@@ -17,8 +17,18 @@ export type ViewEditState = {
   /** Datasets added this session, to map their layers before they're saved. */
   added: ResolvedCheckoutDataset[];
   recordAdded: (datasets: ResolvedCheckoutDataset[]) => void;
-  discard: () => void;
-  markSaved: (sent: NgState) => void;
+  /** Viewer state differs from the one the tab first loaded. */
+  changedThisSession: boolean;
+  /** Loads the state the tab first loaded into the viewer, as an edit. */
+  undoSession: () => void;
+  /**
+   * `sent` is now stored. Pass the sources the write carried to keep ones
+   * added or removed while it was in flight; omitted, all are cleared.
+   */
+  markSaved: (
+    sent: NgState,
+    sources?: { pendingSources: string[]; removedSources: string[] }
+  ) => void;
   markEdited: () => void;
   rebaseline: () => void;
 };
@@ -44,11 +54,16 @@ export function useViewEditState(
 ): ViewEditState {
   const { status, getState, setState, subscribe, onInteraction } = bridge;
   const [dirty, setDirtyState] = useState(false);
+  const [changedThisSession, setChangedThisSession] = useState(false);
   const [pendingSources, setPendingSources] = useState<string[]>([]);
   const [removedSources, setRemovedSources] = useState<string[]>([]);
   const [added, setAdded] = useState<ResolvedCheckoutDataset[]>([]);
   const dirtyRef = useRef(false);
   const baseline = useRef('');
+  // The state the tab loaded. Follows NG's load-time changes until the first
+  // edit, like `baseline`; saves and rebaselines never move it.
+  const session = useRef('');
+  const sessionOpen = useRef(true);
   const interacted = useRef(false);
 
   const setDirty = useCallback((next: boolean) => {
@@ -56,28 +71,49 @@ export function useViewEditState(
     setDirtyState(next);
   }, []);
 
+  /** Compares `current` (the viewer's state as JSON) with both baselines. */
+  const compareWith = useCallback(
+    (current: string) => {
+      setDirty(current !== baseline.current);
+      setChangedThisSession(current !== session.current);
+    },
+    [setDirty]
+  );
+
+  const markInteracted = useCallback(() => {
+    interacted.current = true;
+    sessionOpen.current = false;
+  }, []);
+
   const rebaseline = useCallback(() => {
     baseline.current = JSON.stringify(getState());
     interacted.current = false;
-    setDirty(false);
-  }, [getState, setDirty]);
+    compareWith(baseline.current);
+  }, [getState, compareWith]);
 
   const markSaved = useCallback(
-    (sent: NgState) => {
+    (
+      sent: NgState,
+      sources?: { pendingSources: string[]; removedSources: string[] }
+    ) => {
       baseline.current = JSON.stringify(sent);
-      setPendingSources([]);
-      setRemovedSources([]);
-      setDirty(JSON.stringify(getState()) !== baseline.current);
+      setPendingSources(prev =>
+        sources ? prev.filter(k => !sources.pendingSources.includes(k)) : []
+      );
+      setRemovedSources(prev =>
+        sources ? prev.filter(k => !sources.removedSources.includes(k)) : []
+      );
+      compareWith(JSON.stringify(getState()));
     },
-    [getState, setDirty]
+    [getState, compareWith]
   );
 
   // A change made from outside the viewer (adding layers from the sidebar)
   // is the user's edit, the same as an in-viewer interaction.
   const markEdited = useCallback(() => {
-    interacted.current = true;
-    setDirty(JSON.stringify(getState()) !== baseline.current);
-  }, [getState, setDirty]);
+    markInteracted();
+    compareWith(JSON.stringify(getState()));
+  }, [getState, compareWith, markInteracted]);
 
   // They aren't in NG's state, so they survive an NG reload.
   const addSources = useCallback((sharingKeys: string[]) => {
@@ -101,15 +137,20 @@ export function useViewEditState(
     []
   );
 
-  const discard = useCallback(() => {
-    setPendingSources([]);
-    setRemovedSources([]);
-    setState(JSON.parse(baseline.current) as NgState);
-    rebaseline();
-  }, [setState, rebaseline]);
+  const undoSession = useCallback(() => {
+    if (session.current === '') {
+      return;
+    }
+    setState(JSON.parse(session.current) as NgState);
+    markEdited();
+  }, [setState, markEdited]);
 
   useEffect(() => {
-    if (status !== 'ready' && dirtyRef.current) {
+    if (status === 'ready') {
+      return;
+    }
+    setChangedThisSession(false);
+    if (dirtyRef.current) {
       setDirty(false);
       onChangesLost?.();
     }
@@ -120,12 +161,13 @@ export function useViewEditState(
       return;
     }
     if (baseline.current === '') {
+      session.current = JSON.stringify(getState());
       rebaseline();
     } else {
       // Ready again after a reload: compare with the saved baseline, and
       // skip the gate so the gate can't absorb surviving edits.
-      interacted.current = true;
-      setDirty(JSON.stringify(getState()) !== baseline.current);
+      markInteracted();
+      compareWith(JSON.stringify(getState()));
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const compare = () => {
@@ -133,22 +175,31 @@ export function useViewEditState(
       const current = JSON.stringify(getState());
       if (!interacted.current) {
         baseline.current = current;
+        if (sessionOpen.current) {
+          session.current = current;
+        }
         return;
       }
-      setDirty(current !== baseline.current);
+      compareWith(current);
     };
     const offChanged = subscribe(() => {
       timer ??= setTimeout(compare, COMPARE_THROTTLE_MS);
     });
-    const offInput = onInteraction(() => {
-      interacted.current = true;
-    });
+    const offInput = onInteraction(markInteracted);
     return () => {
       offChanged();
       offInput();
       clearTimeout(timer);
     };
-  }, [status, getState, subscribe, onInteraction, rebaseline, setDirty]);
+  }, [
+    status,
+    getState,
+    subscribe,
+    onInteraction,
+    rebaseline,
+    compareWith,
+    markInteracted
+  ]);
 
   return {
     dirty: dirty || pendingSources.length > 0 || removedSources.length > 0,
@@ -158,7 +209,8 @@ export function useViewEditState(
     removeSource,
     added,
     recordAdded,
-    discard,
+    changedThisSession,
+    undoSession,
     markSaved,
     markEdited,
     rebaseline

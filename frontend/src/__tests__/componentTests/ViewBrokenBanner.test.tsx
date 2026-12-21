@@ -67,7 +67,7 @@ describe('ViewBrokenBanner', () => {
     );
   });
 
-  it('disables Relink while there are unsaved changes', () => {
+  it('disables Relink when asked', () => {
     render(
       <ViewBrokenBanner disabled layers={[layer({})]} onRelink={vi.fn()} />
     );

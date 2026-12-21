@@ -109,3 +109,9 @@
 .dark .hover\:bg-primary-light:hover {
   background-color: rgb(var(--color-primary) / var(--tw-bg-opacity, 1));
 }
+
+/* An inline name input has focus (InlineNameEditor): keep the pointer from
+   handing focus to an iframe. */
+body[data-inline-editing] iframe {
+  pointer-events: none;
+}

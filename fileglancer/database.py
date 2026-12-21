@@ -28,6 +28,7 @@ VIEW_KEY_LENGTH = 12
 
 # Global flag to track if migrations have been run
 _migrations_run = False
+_migrations_ok = False
 
 # Engine cache - maintain multiple engines for different database URLs
 _engine_cache = {}
@@ -164,15 +165,48 @@ class ViewDB(Base):
     ng_state = Column(JSON, nullable=False)
     sharing_mode = Column(String, nullable=False, server_default='read')
     owner = Column(String, nullable=False, index=True)
+    state_version = Column(Integer, nullable=False, server_default='0')
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
     updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
+    # Live layers only; each ViewSnapshotDB owns its own copies (snapshot_id set).
     layers = relationship(
         'ViewLayerDB',
+        primaryjoin='and_(ViewDB.id == ViewLayerDB.view_id, ViewLayerDB.snapshot_id.is_(None))',
         back_populates='view',
         cascade='all, delete-orphan',
         order_by='ViewLayerDB.layer_index',
     )
+    snapshots = relationship(
+        'ViewSnapshotDB',
+        back_populates='view',
+        cascade='all, delete-orphan',
+        order_by='ViewSnapshotDB.created_at.desc()',
+    )
+
+
+class ViewSnapshotDB(Base):
+    """A saved point-in-time copy of a View's state and layer rows."""
+    __tablename__ = 'view_snapshots'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    view_id = Column(Integer, ForeignKey('views.id'), nullable=False, index=True)
+    key = Column(String, nullable=False, unique=True, index=True)
+    name = Column(String, nullable=False)
+    ng_state = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
+
+    view = relationship('ViewDB', back_populates='snapshots')
+    layers = relationship(
+        'ViewLayerDB',
+        back_populates='snapshot',
+        cascade='all, delete-orphan',
+        order_by='ViewLayerDB.layer_index',
+    )
+
+    @property
+    def broken(self) -> bool:
+        return any(layer.broken for layer in self.layers)
 
 
 class ViewLayerDB(Base):
@@ -181,6 +215,7 @@ class ViewLayerDB(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     view_id = Column(Integer, ForeignKey('views.id'), nullable=False, index=True)
+    snapshot_id = Column(Integer, ForeignKey('view_snapshots.id'), nullable=True, index=True)
     data_link_id = Column(Integer, ForeignKey('proxied_paths.id'), nullable=True, index=True)
     layer_index = Column(Integer, nullable=False)
     channel = Column(String, nullable=True)
@@ -195,7 +230,12 @@ class ViewLayerDB(Base):
     url_prefix = Column(String, nullable=True)
     broken = Column(Boolean, nullable=False, server_default=sa_false())
 
-    view = relationship('ViewDB', back_populates='layers')
+    view = relationship(
+        'ViewDB',
+        primaryjoin='ViewDB.id == ViewLayerDB.view_id',
+        back_populates='layers',
+    )
+    snapshot = relationship('ViewSnapshotDB', back_populates='layers')
 
 
 class TicketDB(Base):
@@ -392,13 +432,14 @@ class ApiTokenDB(Base):
     last_used_at = Column(DateTime, nullable=True)
 
 
-def run_alembic_upgrade(db_url):
-    """Run Alembic migrations to upgrade database to latest version"""
-    global _migrations_run
+def run_alembic_upgrade(db_url) -> bool:
+    """Run Alembic migrations to upgrade database to latest version.
+    Returns whether the upgrade succeeded; False after a create_all fallback."""
+    global _migrations_run, _migrations_ok
 
     if _migrations_run:
         logger.debug("Migrations already run, skipping")
-        return
+        return _migrations_ok
 
     try:
         from alembic.config import Config
@@ -436,6 +477,7 @@ def run_alembic_upgrade(db_url):
 
             command.upgrade(alembic_cfg, "head")
             logger.info("Alembic migrations completed successfully")
+            _migrations_ok = True
         else:
             logger.warning("Alembic configuration not found, falling back to create_all")
             engine = _get_engine(db_url)
@@ -446,13 +488,16 @@ def run_alembic_upgrade(db_url):
         Base.metadata.create_all(engine)
     finally:
         _migrations_run = True
+    return _migrations_ok
 
 
-def initialize_database(db_url):
-    """Initialize database by running migrations. Should be called once at startup."""
+def initialize_database(db_url) -> bool:
+    """Initialize database by running migrations. Should be called once at startup.
+    Returns whether the schema upgrade succeeded."""
     logger.debug(f"Initializing database: {make_url(db_url).render_as_string(hide_password=True)}")
-    run_alembic_upgrade(db_url)
+    upgraded = run_alembic_upgrade(db_url)
     logger.debug("Database initialization completed")
+    return upgraded
 
 
 def _get_engine(db_url):
@@ -1087,8 +1132,15 @@ def delete_neuroglancer_state(session: Session, username: str, short_key: str) -
     return deleted
 
 
+SCRATCH_VIEW_MAX_AGE_DAYS = 30
+
+
+class StaleViewError(Exception):
+    """update_view was given an expected_state_version that is no longer current."""
+
+
 def _generate_unique_view_key(session: Session) -> str:
-    """Generate a short key unique across all View keys (short/read/edit)."""
+    """Generate a short key unique across all View keys (short/read/edit) and snapshot keys."""
     for _ in range(10):
         candidate = secrets.token_urlsafe(VIEW_KEY_LENGTH)
         clash = session.query(ViewDB).filter(
@@ -1096,6 +1148,7 @@ def _generate_unique_view_key(session: Session) -> str:
             | (ViewDB.read_key == candidate)
             | (ViewDB.edit_key == candidate)
         ).first()
+        clash = clash or session.query(ViewSnapshotDB).filter_by(key=candidate).first()
         if not clash:
             return candidate
     raise RuntimeError("Failed to generate a unique View key")
@@ -1108,8 +1161,10 @@ def create_view(
     ng_state: Dict,
     layers: List[Dict],
     sharing_mode: str = 'read',
+    snapshot_name: Optional[str] = None,
 ) -> ViewDB:
     """Create a View plus its ViewLayer rows. Returns the persisted ViewDB.
+    A `snapshot_name` also saves a snapshot of the new View under that name.
 
     Each layer dict: {data_link_id, layer_index, channel, opts, fsp_name, path, sharing_key, url_prefix}.
     """
@@ -1137,6 +1192,105 @@ def create_view(
             url_prefix=layer.get('url_prefix'),
         ))
     session.add(view)
+    session.commit()
+    if snapshot_name is not None:
+        create_view_snapshot(session, view, snapshot_name)
+    return view
+
+
+def _copy_layer_row(row: ViewLayerDB, **overrides) -> ViewLayerDB:
+    """A new, unattached ViewLayerDB with row's data; overrides win."""
+    fields = {c: getattr(row, c) for c in (
+        'view_id', 'data_link_id', 'layer_index', 'channel', 'opts', 'fsp_name',
+        'path', 'sharing_key', 'url_prefix', 'broken')}
+    return ViewLayerDB(**{**fields, **overrides})
+
+
+def _add_view_snapshot(session: Session, view: ViewDB, name: str, state: Dict,
+                       rows: List[ViewLayerDB]) -> ViewSnapshotDB:
+    snap = ViewSnapshotDB(view_id=view.id, key=_generate_unique_view_key(session), name=name, ng_state=state)
+    snap.layers = rows
+    session.add(snap)
+    session.commit()
+    return snap
+
+
+def create_view_snapshot(session: Session, view: ViewDB, name: Optional[str] = None) -> ViewSnapshotDB:
+    """Save a snapshot of the View's live state and layer rows. The live View is untouched. Commits."""
+    if name is None:
+        name = f"Snapshot {datetime.now(UTC):%Y-%m-%d %H:%M}"  # direct API callers only
+    return _add_view_snapshot(session, view, name, view.ng_state, [_copy_layer_row(r) for r in view.layers])
+
+
+def branch_view_snapshot(
+    session: Session,
+    view: ViewDB,
+    source: ViewSnapshotDB,
+    ng_state: Dict,
+    name: Optional[str] = None,
+    proxy_url: Optional[str] = None,
+) -> ViewSnapshotDB:
+    """Save a snapshot branched from `source`: it stores `ng_state` (minus
+    "title") and rows reconciled from source's (plain copies when `proxy_url`
+    is absent). The live View is untouched. Commits."""
+    if name is None:
+        name = f"Snapshot {datetime.now(UTC):%Y-%m-%d %H:%M}"  # direct API callers only
+    state = {k: v for k, v in ng_state.items() if k != 'title'}
+    if proxy_url:
+        reconciled = _reconciled_layer_rows(session, view.owner, state, list(source.layers), proxy_url)
+        rows = [ViewLayerDB(view_id=view.id, **row) for row in reconciled]
+    else:
+        rows = [_copy_layer_row(r) for r in source.layers]
+    return _add_view_snapshot(session, view, name, state, rows)
+
+
+def get_view_snapshot(session: Session, view: ViewDB, key: str) -> Optional[ViewSnapshotDB]:
+    return session.query(ViewSnapshotDB).filter_by(view_id=view.id, key=key).first()
+
+
+def get_view_snapshot_by_key(session: Session, key: str) -> Optional[ViewSnapshotDB]:
+    return session.query(ViewSnapshotDB).filter_by(key=key).first()
+
+
+def rename_view_snapshot(session: Session, snapshot: ViewSnapshotDB, name: str) -> ViewSnapshotDB:
+    snapshot.name = name
+    session.commit()
+    return snapshot
+
+
+def delete_view_snapshot(session: Session, snapshot: ViewSnapshotDB) -> None:
+    """Delete a snapshot. Losing the View's last one restarts its scratch-expiry clock."""
+    view = snapshot.view
+    session.delete(snapshot)
+    session.flush()
+    session.refresh(view)
+    if not view.snapshots:
+        view.updated_at = datetime.now(UTC)
+    session.commit()
+
+
+def purge_expired_scratch_views(session: Session, now: Optional[datetime] = None) -> int:
+    """Delete Views with no snapshots not updated for SCRATCH_VIEW_MAX_AGE_DAYS. Returns the count. Commits."""
+    now = now or datetime.now(UTC)
+    # Columns are naive UTC (SQLAlchemy strips tzinfo), so compare against a naive cutoff.
+    cutoff = (now - timedelta(days=SCRATCH_VIEW_MAX_AGE_DAYS)).replace(tzinfo=None)
+    has_snapshot = session.query(ViewSnapshotDB.view_id)
+    views = session.query(ViewDB).filter(ViewDB.updated_at < cutoff, ViewDB.id.not_in(has_snapshot)).all()
+    for view in views:
+        session.delete(view)  # ORM delete so the layer cascade runs
+    session.commit()
+    return len(views)
+
+
+def restore_view_snapshot(session: Session, view: ViewDB, snapshot: ViewSnapshotDB) -> ViewDB:
+    """Replace the View's live state and layer rows with copies of the snapshot's. Commits."""
+    view.layers.clear()  # delete-orphan cascade removes the old rows
+    session.flush()
+    for row in snapshot.layers:
+        view.layers.append(_copy_layer_row(row, view_id=None, snapshot_id=None))
+    view.ng_state = copy.deepcopy(snapshot.ng_state)
+    view.state_version += 1
+    view.updated_at = datetime.now(UTC)
     session.commit()
     return view
 
@@ -1169,24 +1323,33 @@ def update_view(
     proxy_url: Optional[str] = None,
     unsupported: Optional[List[ProxiedPathDB]] = None,
     removed_unsupported: Optional[List[str]] = None,
+    expected_state_version: Optional[int] = None,
 ) -> ViewDB:
     """Update a View's name and/or state. Authorization is the caller's job
     (server._can_edit_view). A new ng_state rebuilds view_layers from its
     sources when the Data Link base URL is known. `unsupported` Data Links
     (datasets with no Neuroglancer layer) are recorded as unsupported rows
     past the real layers, once each. Unsupported rows whose Data Link is in
-    `removed_unsupported` are dropped first."""
+    `removed_unsupported` are dropped first. Raises StaleViewError, changing
+    nothing, when `expected_state_version` is given and no longer current.
+    state_version bumps only when the state or its rows change."""
+    if expected_state_version is not None and expected_state_version != view.state_version:
+        raise StaleViewError(f"View is at state_version {view.state_version}")
+    changed = False
     if name is not None:
         view.name = name
     if ng_state is not None:
         # /ngview injects the name as "title"; the name column is the source of truth.
-        view.ng_state = {k: v for k, v in ng_state.items() if k != 'title'}
+        new_state = {k: v for k, v in ng_state.items() if k != 'title'}
+        changed = new_state != view.ng_state
+        view.ng_state = new_state
         if proxy_url:
             reconcile_view_layers(session, view, proxy_url)
     if removed_unsupported:
         drop = set(removed_unsupported)
-        for l in [l for l in view.layers
-                  if (l.opts or {}).get('unsupported') and l.sharing_key in drop]:
+        gone = [l for l in view.layers if (l.opts or {}).get('unsupported') and l.sharing_key in drop]
+        changed = changed or bool(gone)
+        for l in gone:
             view.layers.remove(l)  # delete-orphan cascade removes the row
         for i, l in enumerate(sorted(view.layers, key=lambda l: l.layer_index)):
             l.layer_index = i
@@ -1196,11 +1359,14 @@ def update_view(
         if pp.sharing_key in listed:
             continue
         listed.add(pp.sharing_key)
+        changed = True
         view.layers.append(ViewLayerDB(
             sharing_key=pp.sharing_key, url_prefix=pp.url_prefix, data_link_id=pp.id,
             fsp_name=pp.fsp_name, path=pp.path, opts={'unsupported': True},
             layer_index=next_index))
         next_index += 1
+    if changed:
+        view.state_version += 1
     view.updated_at = datetime.now(UTC)
     session.commit()
     return view
@@ -1214,7 +1380,17 @@ def reconcile_view_layers(session: Session, view: ViewDB, proxy_url: str) -> Non
     Dead keys keep their broken row (fsp_name/path/url_prefix) so the layer can
     still be relinked; unsupported rows (never in ng_state) are carried past
     the real layers. Does not commit."""
-    old = list(view.layers)
+    rows = _reconciled_layer_rows(session, view.owner, view.ng_state, list(view.layers), proxy_url)
+    view.layers.clear()  # delete-orphan cascade removes the old rows
+    session.flush()
+    for row in rows:
+        view.layers.append(ViewLayerDB(**row))
+
+
+def _reconciled_layer_rows(session: Session, owner: str, ng_state: Dict,
+                           old: List[ViewLayerDB], proxy_url: str) -> List[Dict]:
+    """Row dicts, one per ng_state layer then the carried unsupported rows,
+    matched from `old` as described in reconcile_view_layers."""
     unsupported = [l for l in old if (l.opts or {}).get('unsupported')]
     # Data Link rows by key, bucket rows by dataset: a bucket layer has no key.
     keyed: Dict[object, List[ViewLayerDB]] = {}
@@ -1229,10 +1405,10 @@ def reconcile_view_layers(session: Session, view: ViewDB, proxy_url: str) -> Non
                 legacy.append(l)
             else:
                 keyed.setdefault((l.fsp_name, l.path), []).append(l)
-    roots = bucket_url_roots(session, view.owner)
+    roots = bucket_url_roots(session, owner)
 
     rows: List[Dict] = []
-    for i, ng_layer in enumerate(view.ng_state.get('layers') or []):
+    for i, ng_layer in enumerate(ng_state.get('layers') or []):
         key = layer_sharing_key(ng_layer, proxy_url) if isinstance(ng_layer, dict) else None
         bucket = bucket_source(ng_layer, roots) if not key and isinstance(ng_layer, dict) else None
         prev = keyed[key or bucket].pop(0) if (key or bucket) and keyed.get(key or bucket) else None
@@ -1264,11 +1440,7 @@ def reconcile_view_layers(session: Session, view: ViewDB, proxy_url: str) -> Non
                          data_link_id=l.data_link_id, fsp_name=l.fsp_name, path=l.path,
                          broken=l.broken, channel=l.channel, opts=l.opts,
                          layer_index=base + j))
-
-    view.layers.clear()  # delete-orphan cascade removes the old rows
-    session.flush()
-    for row in rows:
-        view.layers.append(ViewLayerDB(**row))
+    return rows
 
 
 def remove_view_sources(session: Session, view: ViewDB, sources: List[Tuple[str, str]]) -> bool:
@@ -1294,6 +1466,7 @@ def remove_view_sources(session: Session, view: ViewDB, sources: List[Tuple[str,
         view.layers.remove(l)  # delete-orphan cascade removes the row
     for l in view.layers:
         l.layer_index -= sum(1 for i in dropped if i < l.layer_index)
+    view.state_version += 1
     view.updated_at = datetime.now(UTC)
     session.commit()
     return True
@@ -1333,12 +1506,13 @@ def _path_aliases(path: str) -> List[str]:
 
 
 def get_views_for_dataset(session: Session, owner: str, fsp_name: str, path: str) -> List[ViewDB]:
-    """The owner's Views with a working layer on this dataset, matched by
+    """The owner's Views with a working live layer on this dataset, matched by
     (fsp_name, path) so layers without a Data Link (cloud buckets, externally
     mapped paths) count too. IN-subquery for the reason in get_views_for_data_link."""
     layer_view_ids = (
         session.query(ViewLayerDB.view_id)
-        .filter(ViewLayerDB.broken.is_(False),
+        .filter(ViewLayerDB.snapshot_id.is_(None),  # live rows only
+                ViewLayerDB.broken.is_(False),
                 ViewLayerDB.fsp_name == fsp_name,
                 ViewLayerDB.path.in_(_path_aliases(path)))
     )
@@ -1376,14 +1550,15 @@ def relink_broken_layers(session: Session, views: List[ViewDB], proxied_path: Pr
     edit-link session would pass just the View being edited). Commits."""
     pp = proxied_path
     new_segment = data_link_segment(pp.sharing_key, pp.url_prefix)
-    changed = []
-    for view in views:
-        rows = [l for l in view.layers
+
+    def repair(owner, rows_source) -> bool:
+        """Repair one owner (the View or one of its snapshots). True if changed."""
+        rows = [l for l in rows_source
                 if l.broken and l.sharing_key and l.url_prefix is not None
                 and l.fsp_name == pp.fsp_name and l.path in _path_aliases(pp.path)]
         if not rows:
-            continue
-        state = copy.deepcopy(view.ng_state)
+            return False
+        state = copy.deepcopy(owner.ng_state)
         if 'layers' in state:
             for old_segment in {data_link_segment(l.sharing_key, l.url_prefix) for l in rows}:
                 state['layers'] = [
@@ -1395,9 +1570,18 @@ def relink_broken_layers(session: Session, views: List[ViewDB], proxied_path: Pr
             row.url_prefix = pp.url_prefix
             row.data_link_id = pp.id
             row.broken = False
-        view.ng_state = state  # reassign: plain JSON columns don't track in-place edits
-        view.updated_at = datetime.now(UTC)
-        changed.append(view)
+        owner.ng_state = state  # reassign: plain JSON columns don't track in-place edits
+        return True
+
+    changed = []
+    for view in views:
+        live = repair(view, view.layers)
+        snaps = [repair(snap, snap.layers) for snap in view.snapshots]
+        if live:
+            view.state_version += 1
+            view.updated_at = datetime.now(UTC)
+        if live or any(snaps):
+            changed.append(view)
     session.commit()
     return changed
 
