@@ -286,7 +286,9 @@ def run_supervisor(sock_dir):
         sup = Supervisor(cfg)
         t = threading.Thread(target=sup.run, daemon=True)
         t.start()
-        assert wait_for(lambda: os.path.exists(cfg.socket_path)), "supervisor did not bind"
+        # The socket file exists after bind() but refuses connections until
+        # listen(); _listener is only set once both are done.
+        assert wait_for(lambda: sup._listener is not None), "supervisor did not bind"
         started.append((sup, t))
         return cfg
 
